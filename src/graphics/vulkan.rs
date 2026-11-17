@@ -284,7 +284,7 @@ impl VulkanContext {
             let validation = std::env::var_os("MINIQUAD_VULKAN_VALIDATION").is_some();
 
             let layer_names: Vec<*const c_char> = if validation {
-                [cstr("VK_LAYER_KHRONOS_validation")]
+                [cstr(b"VK_LAYER_KHRONOS_validation\0")]
                     .iter()
                     .map(|name| name.as_ptr())
                     .collect()
@@ -401,9 +401,9 @@ impl VulkanContext {
 
             let mut device_extension_names = vec![Swapchain::name().as_ptr()];
             if video_queue_supported {
-                device_extension_names.push(cstr("VK_KHR_video_queue").as_ptr());
-                device_extension_names.push(cstr("VK_KHR_video_encode_queue").as_ptr());
-                device_extension_names.push(cstr("VK_KHR_video_encode_h264").as_ptr());
+                device_extension_names.push(cstr(b"VK_KHR_video_queue\0").as_ptr());
+                device_extension_names.push(cstr(b"VK_KHR_video_encode_queue\0").as_ptr());
+                device_extension_names.push(cstr(b"VK_KHR_video_encode_h264\0").as_ptr());
             }
             let mut features = vk::PhysicalDeviceFeatures2::builder()
                 .features(vk::PhysicalDeviceFeatures {
@@ -1172,11 +1172,8 @@ impl VulkanContext {
     }
 }
 
-pub(crate) fn cstr(name: &str) -> &'static CStr {
-    let mut bytes = name.as_bytes().to_vec();
-    bytes.push(0);
-    CStr::from_bytes_with_nul(bytes.leak())
-        .expect("layer and extension names must not contain interior nul bytes")
+pub(crate) fn cstr(name: &[u8]) -> &CStr {
+    CStr::from_bytes_with_nul(name).expect("Vulkan name must be nul-terminated")
 }
 
 pub(super) fn env_enabled(name: &str) -> bool {

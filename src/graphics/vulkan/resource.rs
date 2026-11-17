@@ -374,7 +374,7 @@ impl VulkanContext {
     ) -> vk::Pipeline {
         let shader = &self.shaders[shader];
         unsafe {
-            let entry_name = cstr("main");
+            let entry_name = cstr(b"main\0");
             let stages = [
                 vk::PipelineShaderStageCreateInfo {
                     stage: vk::ShaderStageFlags::VERTEX,
