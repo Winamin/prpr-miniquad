@@ -1413,9 +1413,9 @@ impl VulkanContext {
                 index_type: vk_index_type(index_type),
                 vertex_buffers,
                 vertex_offsets,
-                first_index: (index_type.size() as i32 * base_element) as u32,
-                index_count: num_elements as u32,
-                instance_count: num_instances as u32,
+                first_index: u32::try_from(base_element).expect("Negative first index"),
+                index_count: u32::try_from(num_elements).expect("Negative index count"),
+                instance_count: u32::try_from(num_instances).expect("Negative instance count"),
             });
             self.cmd_dirty = true;
             self.pending.uniform_offset = None;
@@ -1522,7 +1522,6 @@ impl VulkanContext {
                 &dynamic_offsets,
             );
 
-            let index_size = index_type.size() as i32;
             self.device.cmd_bind_index_buffer(
                 cmd,
                 index_module.current_buffer,
@@ -1541,9 +1540,9 @@ impl VulkanContext {
 
             self.device.cmd_draw_indexed(
                 cmd,
-                num_elements as u32,
-                num_instances as u32,
-                (index_size * base_element) as u32,
+                u32::try_from(num_elements).expect("Negative index count"),
+                u32::try_from(num_instances).expect("Negative instance count"),
+                u32::try_from(base_element).expect("Negative first index"),
                 0,
                 0,
             );
