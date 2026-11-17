@@ -1625,20 +1625,22 @@ fn uniform_alignment(uniform_type: UniformType) -> u32 {
     match uniform_type {
         UniformType::Float1 | UniformType::Int1 => 4,
         UniformType::Float2 | UniformType::Int2 => 8,
-        UniformType::Float3 | UniformType::Int3 => 16,
-        UniformType::Float4 | UniformType::Int4 => 16,
-        UniformType::Mat4 => 16,
+        UniformType::Float3
+        | UniformType::Int3
+        | UniformType::Float4
+        | UniformType::Int4
+        | UniformType::Mat4 => 16,
     }
 }
 
 fn align_to(align: u32, offset: u32) -> u32 {
-    (offset + align - 1) / align * align
+    offset.div_ceil(align) * align
 }
 
 /// Compute the std140 layout of a `UniformBlockLayout` alongside the tight
 /// offsets `apply_uniforms_from_bytes` uses to address the values.
 ///
-/// Returns `(tight offset, std140 offset, byte size)` per uniform in
+/// Returns `(tight offset, std140 offset, byte size, stride, count)` per uniform in
 /// declaration order, plus the total std140 block size.
 pub fn std140_layout(layout: &UniformBlockLayout) -> (Vec<(u32, u32, u32, u32, u32)>, u32) {
     let mut entries = Vec::with_capacity(layout.uniforms.len());
@@ -1647,14 +1649,23 @@ pub fn std140_layout(layout: &UniformBlockLayout) -> (Vec<(u32, u32, u32, u32, u
 
     for desc in &layout.uniforms {
         let align = uniform_alignment(desc.uniform_type);
+        let align = if desc.array_count > 1 {
+            align.max(16)
+        } else {
+            align
+        };
         let size = desc.uniform_type.size() as u32;
-        let stride = align_to(align, size);
+        let stride = if desc.array_count > 1 {
+            align_to(16, size)
+        } else {
+            size
+        };
         let count = desc.array_count as u32;
         let total = stride * count;
-
-        entries.push((tight, align_to(align, std140), size, stride, count));
+        let offset = align_to(align, std140);
+        entries.push((tight, offset, size, stride, count));
         tight += size * count;
-        std140 = align_to(align, std140 + total);
+        std140 = offset + total;
     }
 
     (entries, align_to(16, std140).max(16))
