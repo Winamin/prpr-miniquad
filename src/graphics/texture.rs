@@ -1,5 +1,5 @@
-use crate::{native::gl::*, native::*, Context};
 use super::GraphicsBackend;
+use crate::{native::gl::*, native::*, Context};
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 pub struct Texture {
@@ -100,7 +100,7 @@ impl TextureFormat {
             TextureFormat::RGB8 => 3 * square,
             TextureFormat::RGBA8 => 4 * square,
             TextureFormat::Depth => 2 * square,
-            TextureFormat::Alpha => 1 * square,
+            TextureFormat::Alpha => square,
             TextureFormat::LuminanceAlpha => 2 * square,
         }
     }
@@ -171,7 +171,7 @@ impl Texture {
 
     pub fn new(
         ctx: &mut Context,
-        access: TextureAccess,
+        _access: TextureAccess,
         bytes: Option<&[u8]>,
         params: TextureParams,
     ) -> Texture {
@@ -186,7 +186,7 @@ impl Texture {
             GraphicsBackend::OpenGL(_) => Texture::new_opengl(ctx, bytes, params),
             #[cfg(feature = "vulkan")]
             GraphicsBackend::Vulkan(_) => Texture {
-                texture: ctx.vulkan().new_texture(bytes, params, access) as GLuint,
+                texture: ctx.vulkan().new_texture(bytes, params, _access) as GLuint,
                 width: params.width,
                 height: params.height,
                 format: params.format,
@@ -197,11 +197,7 @@ impl Texture {
         }
     }
 
-    fn new_opengl(
-        ctx: &mut Context,
-        bytes: Option<&[u8]>,
-        params: TextureParams,
-    ) -> Texture {
+    fn new_opengl(ctx: &mut Context, bytes: Option<&[u8]>, params: TextureParams) -> Texture {
         let alpha_texture = ctx.features().alpha_texture;
         let (internal_format, format, pixel_type) = params.format.into_gl_params(alpha_texture);
 
@@ -290,33 +286,47 @@ impl Texture {
     pub fn set_filter(&self, ctx: &mut Context, filter: FilterMode) {
         match ctx.backend() {
             GraphicsBackend::OpenGL(_) => {
-                ctx.opengl().cache.store_texture_binding(0);
-                ctx.opengl().cache.bind_texture(0, self.texture);
-                unsafe {
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter as i32);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter as i32);
-                }
-                ctx.opengl().cache.restore_texture_binding(0);
+                self.set_opengl_parameters(
+                    ctx,
+                    &[
+                        (GL_TEXTURE_MIN_FILTER, filter as i32),
+                        (GL_TEXTURE_MAG_FILTER, filter as i32),
+                    ],
+                );
             }
             #[cfg(feature = "vulkan")]
-            GraphicsBackend::Vulkan(_) => ctx.vulkan().set_texture_filter(self.texture as usize, filter),
+            GraphicsBackend::Vulkan(_) => ctx
+                .vulkan()
+                .set_texture_filter(self.texture as usize, filter),
         }
     }
 
     pub fn set_wrap(&self, ctx: &mut Context, wrap: TextureWrap) {
         match ctx.backend() {
             GraphicsBackend::OpenGL(_) => {
-                ctx.opengl().cache.store_texture_binding(0);
-                ctx.opengl().cache.bind_texture(0, self.texture);
-                unsafe {
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap as i32);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap as i32);
-                }
-                ctx.opengl().cache.restore_texture_binding(0);
+                self.set_opengl_parameters(
+                    ctx,
+                    &[
+                        (GL_TEXTURE_WRAP_S, wrap as i32),
+                        (GL_TEXTURE_WRAP_T, wrap as i32),
+                    ],
+                );
             }
             #[cfg(feature = "vulkan")]
-            GraphicsBackend::Vulkan(_) => ctx.vulkan().set_texture_wrap(self.texture as usize, wrap),
+            GraphicsBackend::Vulkan(_) => {
+                ctx.vulkan().set_texture_wrap(self.texture as usize, wrap)
+            }
         }
+    }
+
+    fn set_opengl_parameters(&self, ctx: &mut Context, parameters: &[(GLenum, i32)]) {
+        let gl = ctx.opengl();
+        gl.cache.store_texture_binding(0);
+        gl.cache.bind_texture(0, self.texture);
+        for &(parameter, value) in parameters {
+            unsafe { glTexParameteri(GL_TEXTURE_2D, parameter, value) };
+        }
+        gl.cache.restore_texture_binding(0);
     }
 
     pub fn resize(&mut self, ctx: &mut Context, width: u32, height: u32, bytes: Option<&[u8]>) {
@@ -335,19 +345,12 @@ impl Texture {
         }
     }
 
-    fn resize_opengl(
-        &mut self,
-        ctx: &mut Context,
-        width: u32,
-        height: u32,
-        bytes: Option<&[u8]>,
-    ) {
+    fn resize_opengl(&mut self, ctx: &mut Context, width: u32, height: u32, bytes: Option<&[u8]>) {
         let alpha_texture = ctx.features().alpha_texture;
         ctx.opengl().cache.store_texture_binding(0);
         ctx.opengl().cache.bind_texture(0, self.texture);
 
-        let (internal_format, format, pixel_type) =
-            self.format.into_gl_params(alpha_texture);
+        let (internal_format, format, pixel_type) = self.format.into_gl_params(alpha_texture);
 
         self.width = width;
         self.height = height;
@@ -377,8 +380,6 @@ impl Texture {
     /// Update whole texture content
     /// bytes should be width * height * 4 size - non rgba8 textures are not supported yet anyway
     pub fn update(&self, ctx: &mut Context, bytes: &[u8]) {
-        assert_eq!(self.size(self.width, self.height), bytes.len());
-
         self.update_texture_part(ctx, 0, 0, self.width as _, self.height as _, bytes);
     }
 
@@ -442,9 +443,7 @@ impl Texture {
                 glGenerateMipmap(GL_TEXTURE_2D);
             },
             #[cfg(feature = "vulkan")]
-            GraphicsBackend::Vulkan(_) => {
-                ctx.vulkan().generate_mipmap(self.texture as usize)
-            }
+            GraphicsBackend::Vulkan(_) => ctx.vulkan().generate_mipmap(self.texture as usize),
         }
     }
 
@@ -499,7 +498,7 @@ impl Texture {
                     );
 
                     glBindFramebuffer(gl::GL_FRAMEBUFFER, binded_fbo as _);
-                    glDeleteFramebuffers(1, &mut fbo);
+                    glDeleteFramebuffers(1, &fbo);
                 }
             }
             #[cfg(feature = "vulkan")]

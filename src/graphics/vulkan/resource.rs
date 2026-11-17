@@ -869,53 +869,32 @@ impl VulkanContext {
         if self.textures[index].filter == filter {
             return;
         }
-        self.synchronize_resources();
-        unsafe {
-            self.textures[index].filter = filter;
-            let module = &self.textures[index];
-            let sampler = create_sampler(
-                &self.device,
-                module.filter,
-                module.wrap,
-                module.mipmap_filter,
-            );
-            let old_sampler = self.textures[index].sampler;
-            for info in self.pending.images.iter_mut().flatten() {
-                if info.sampler == old_sampler {
-                    info.sampler = sampler;
-                }
-            }
-            if self.textures[index].sampler != vk::Sampler::null() {
-                self.device.destroy_sampler(self.textures[index].sampler, None);
-            }
-            self.textures[index].sampler = sampler;
-        }
+        let wrap = self.textures[index].wrap;
+        self.replace_texture_sampler(index, filter, wrap);
     }
 
     pub fn set_texture_wrap(&mut self, index: usize, wrap: TextureWrap) {
         if self.textures[index].wrap == wrap {
             return;
         }
+        let filter = self.textures[index].filter;
+        self.replace_texture_sampler(index, filter, wrap);
+    }
+
+    fn replace_texture_sampler(&mut self, index: usize, filter: FilterMode, wrap: TextureWrap) {
         self.synchronize_resources();
-        unsafe {
-            self.textures[index].wrap = wrap;
-            let module = &self.textures[index];
-            let sampler = create_sampler(
-                &self.device,
-                module.filter,
-                module.wrap,
-                module.mipmap_filter,
-            );
-            let old_sampler = self.textures[index].sampler;
+        let module = &mut self.textures[index];
+        let sampler = create_sampler(&self.device, filter, wrap, module.mipmap_filter);
+        let old_sampler = std::mem::replace(&mut module.sampler, sampler);
+        module.filter = filter;
+        module.wrap = wrap;
+        if old_sampler != vk::Sampler::null() {
             for info in self.pending.images.iter_mut().flatten() {
                 if info.sampler == old_sampler {
                     info.sampler = sampler;
                 }
             }
-            if self.textures[index].sampler != vk::Sampler::null() {
-                self.device.destroy_sampler(self.textures[index].sampler, None);
-            }
-            self.textures[index].sampler = sampler;
+            unsafe { self.device.destroy_sampler(old_sampler, None) };
         }
     }
 
