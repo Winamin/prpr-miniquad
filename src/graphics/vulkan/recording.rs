@@ -24,6 +24,51 @@ pub(crate) struct RecordedDraw {
     pub instance_count: u32,
 }
 
+impl RecordedDraw {
+    pub(super) fn update_descriptors(&self, device: &Device, set: vk::DescriptorSet) {
+        let mut inline = [vk::WriteDescriptorSet::default(); MAX_SHADERSTAGE_IMAGES + 1];
+        let mut overflow = Vec::new();
+        let writes = descriptor_writes(self, set, &mut inline, &mut overflow);
+        unsafe { device.update_descriptor_sets(writes, &[]) };
+    }
+
+    pub(super) fn record(
+        &self,
+        device: &Device,
+        command: vk::CommandBuffer,
+        set: vk::DescriptorSet,
+    ) {
+        unsafe {
+            device.cmd_bind_pipeline(command, vk::PipelineBindPoint::GRAPHICS, self.pipeline);
+            device.cmd_set_viewport(command, 0, std::slice::from_ref(&self.viewport));
+            device.cmd_set_scissor(command, 0, std::slice::from_ref(&self.scissor));
+            device.cmd_bind_descriptor_sets(
+                command,
+                vk::PipelineBindPoint::GRAPHICS,
+                self.pipeline_layout,
+                0,
+                &[set],
+                self.uniform_offset.as_slice(),
+            );
+            device.cmd_bind_index_buffer(
+                command,
+                self.index_buffer,
+                self.index_offset,
+                self.index_type,
+            );
+            device.cmd_bind_vertex_buffers(command, 0, &self.vertex_buffers, &self.vertex_offsets);
+            device.cmd_draw_indexed(
+                command,
+                self.index_count,
+                self.instance_count,
+                self.first_index,
+                0,
+                0,
+            );
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RenderingContents {
     Inline,
@@ -324,43 +369,7 @@ impl RecordingFrame {
     ) {
         for draw in draws {
             let set = self.descriptors(device, draw);
-            unsafe {
-                device.cmd_bind_pipeline(
-                    command_buffer,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    draw.pipeline,
-                );
-                device.cmd_set_viewport(command_buffer, 0, std::slice::from_ref(&draw.viewport));
-                device.cmd_set_scissor(command_buffer, 0, std::slice::from_ref(&draw.scissor));
-                device.cmd_bind_descriptor_sets(
-                    command_buffer,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    draw.pipeline_layout,
-                    0,
-                    &[set],
-                    draw.uniform_offset.as_slice(),
-                );
-                device.cmd_bind_index_buffer(
-                    command_buffer,
-                    draw.index_buffer,
-                    draw.index_offset,
-                    draw.index_type,
-                );
-                device.cmd_bind_vertex_buffers(
-                    command_buffer,
-                    0,
-                    &draw.vertex_buffers,
-                    &draw.vertex_offsets,
-                );
-                device.cmd_draw_indexed(
-                    command_buffer,
-                    draw.index_count,
-                    draw.instance_count,
-                    draw.first_index,
-                    0,
-                    0,
-                );
-            }
+            draw.record(device, command_buffer, set);
         }
     }
 
@@ -370,12 +379,7 @@ impl RecordingFrame {
             return self.descriptor_cache.set;
         }
         let set = self.descriptor_set(device, draw.descriptor_layout);
-        let mut inline = [vk::WriteDescriptorSet::default(); MAX_SHADERSTAGE_IMAGES + 1];
-        let mut overflow = Vec::new();
-        let writes = descriptor_writes(draw, set, &mut inline, &mut overflow);
-        unsafe {
-            device.update_descriptor_sets(writes, &[]);
-        }
+        draw.update_descriptors(device, set);
         self.descriptor_updates += 1;
         if self.cache_descriptors {
             self.descriptor_cache.remember(draw, set);

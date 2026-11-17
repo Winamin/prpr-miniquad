@@ -1,6 +1,6 @@
 use std::{convert::TryFrom, ptr};use ash::vk;use ash::vk::Handle;use crate::graphics::*;
 use super::resource::{image_barrier, vk_index_type};
-use super::{VulkanContext, DEPTH_FORMAT, IMAGE_BINDING_BASE, MAX_FRAMES_IN_FLIGHT, UNIFORM_BINDING};
+use super::{VulkanContext, DEPTH_FORMAT, MAX_FRAMES_IN_FLIGHT};
 
 impl VulkanContext {
     pub(crate) fn record_submit<F>(&mut self, f: F)
@@ -1219,9 +1219,7 @@ impl VulkanContext {
 
     pub fn draw(&mut self, base_element: i32, num_elements: i32, num_instances: i32) {
         let pipeline = self.cur_pipeline.expect("Drawing without a bound pipeline");
-
         let index_buffer = self.cur_index_buffer.expect("Unset index buffer");
-
         let shader_index = self.pipelines[pipeline.0].shader;
         let vk_pipeline = self.pipeline_for_target(
             pipeline,
@@ -1230,13 +1228,11 @@ impl VulkanContext {
             self.cur_depth_format,
             self.cur_params,
         );
-        let shader_layout = self.shaders[shader_index].descriptor_set_layout;
         let uniforms_size = self.shaders[shader_index].uniforms_size;
-        let images = self.shaders[shader_index].images.len();
-
-        let uniform_offset = match self.pending.uniform_offset {
-            Some(offset) => Some(offset),
-            None if uniforms_size > 0 => {
+        let uniform_offset = if uniforms_size == 0 {
+            None
+        } else {
+            Some(self.pending.uniform_offset.unwrap_or_else(|| {
                 let offset = self.allocate_uniforms(uniforms_size);
                 unsafe {
                     ptr::write_bytes(
@@ -1247,184 +1243,76 @@ impl VulkanContext {
                         uniforms_size as usize,
                     );
                 }
-                Some(offset)
-            }
-            None => None,
+                offset
+            }))
         };
 
-        if self.recorder.enabled() {
-            let shader = &self.shaders[shader_index];
-            let dummy = &self.textures[self.dummy_texture];
-            let dummy_info = vk::DescriptorImageInfo {
-                sampler: dummy.sampler,
-                image_view: dummy.sample_view.unwrap_or(dummy.view),
-                image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            };
-            let index = &self.buffers[index_buffer];
-            let index_type = index.index_type.expect("Unset index buffer type");
-            let height = self.viewport.extent.height as f32;
-            let screen = self.cur_target.is_none();
-            let vertex_buffers = self.cur_vertex_buffers.iter().map(|slot| self.buffers[slot.expect("Unbound vertex buffer")].current_buffer).collect();
-            let vertex_offsets = self.cur_vertex_buffers.iter().map(|slot| self.buffers[slot.expect("Unbound vertex buffer")].current_offset).collect();
-            self.recorder.draws.push(super::recording::RecordedDraw {
-                pipeline: vk_pipeline,
-                pipeline_layout: shader.pipeline_layout,
-                descriptor_layout: shader_layout,
-                uniform: if uniforms_size > 0 { Some(vk::DescriptorBufferInfo {
-                    buffer: self.uniform_arenas[self.current_frame].buffer, offset: 0, range: uniforms_size,
-                }) } else { None },
-                uniform_offset: uniform_offset.map(|offset| u32::try_from(offset).expect("Uniform offset exceeds u32")),
-                images: (0..images).map(|slot| self.pending.images[slot].unwrap_or(dummy_info)).collect(),
-                viewport: vk::Viewport {
-                    x: self.viewport.offset.x as f32,
-                    y: self.viewport.offset.y as f32 + if screen { height } else { 0. },
-                    width: self.viewport.extent.width as f32,
-                    height: if screen { -height } else { height },
-                    min_depth: 0., max_depth: 1.,
-                },
-                scissor: self.scissor,
-                index_buffer: index.current_buffer,
-                index_offset: index.current_offset,
-                index_type: vk_index_type(index_type),
-                vertex_buffers,
-                vertex_offsets,
-                first_index: u32::try_from(base_element).expect("Negative first index"),
-                index_count: u32::try_from(num_elements).expect("Negative index count"),
-                instance_count: u32::try_from(num_instances).expect("Negative instance count"),
-            });
-            self.cmd_dirty = true;
-            self.pending.uniform_offset = None;
-            return;
-        }
-
-        // Flush the pending descriptor writes into a set for this draw.
-        let descriptor_set = self.allocate_descriptor_set(shader_layout);
-
-        unsafe {
-            let shader_module = &self.shaders[shader_index];
-            let mut writes: Vec<vk::WriteDescriptorSet> = Vec::new();
-
-            let buffer_infos: Vec<vk::DescriptorBufferInfo> = if uniforms_size > 0 {
-                vec![vk::DescriptorBufferInfo {
-                    buffer: self.uniform_arenas[self.current_frame].buffer,
-                    offset: 0,
-                    range: uniforms_size,
-                }]
-            } else {
-                Vec::new()
-            };
-            if !buffer_infos.is_empty() {
-                writes.push(vk::WriteDescriptorSet {
-                    dst_set: descriptor_set,
-                    dst_binding: UNIFORM_BINDING,
-                    dst_array_element: 0,
-                    descriptor_count: 1,
-                    descriptor_type: vk::DescriptorType::UNIFORM_BUFFER_DYNAMIC,
-                    p_buffer_info: buffer_infos.as_ptr(),
-                    ..Default::default()
-                });
-            }
-
-            let dummy = &self.textures[self.dummy_texture];
-            let dummy_info = vk::DescriptorImageInfo {
-                sampler: dummy.sampler,
-                image_view: dummy.sample_view.unwrap_or(dummy.view),
-                image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-            };
-            let mut infos: Vec<vk::DescriptorImageInfo> = Vec::with_capacity(images);
-            for slot in 0..images {
-                infos.push(self.pending.images[slot].unwrap_or(dummy_info));
-            }
-            for (slot, _) in infos.iter().enumerate() {
-                writes.push(vk::WriteDescriptorSet {
-                    dst_set: descriptor_set,
-                    dst_binding: IMAGE_BINDING_BASE + slot as u32,
-                    dst_array_element: 0,
-                    descriptor_count: 1,
-                    descriptor_type: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
-                    p_image_info: infos.as_ptr().add(slot),
-                    ..Default::default()
-                });
-            }
-
-            if !writes.is_empty() {
-                self.device.update_descriptor_sets(&writes, &[]);
-            }
-
-            let cmd = self.command_buffers[self.acquired_image.unwrap()];
-            let index_module = &self.buffers[index_buffer];
-            let index_type = index_module.index_type.expect("Unset index buffer type");
-
-            self.device
-                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, vk_pipeline);
-            // OpenGL clip space has +Y up, Vulkan has +Y down. A viewport whose origin
-            // sits at its bottom edge with a negative height maps the former
-            // onto the latter without touching the projection matrix, which is how the
-            // swapchain has to be drawn: it is presented with its first row on top.
-            // A render target instead keeps its first row at the bottom of the picture
-            // the way an OpenGL framebuffer does, so offscreen passes draw with the
-            // plain Vulkan viewport and sample their texture the OpenGL way.
-            let screen = self.cur_target.is_none();
-            let height = self.viewport.extent.height as f32;
-            let viewport = vk::Viewport {
+        let shader = &self.shaders[shader_index];
+        let dummy = &self.textures[self.dummy_texture];
+        let dummy_info = vk::DescriptorImageInfo {
+            sampler: dummy.sampler,
+            image_view: dummy.sample_view.unwrap_or(dummy.view),
+            image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        };
+        let index = &self.buffers[index_buffer];
+        let index_type = index.index_type.expect("Unset index buffer type");
+        let (vertex_buffers, vertex_offsets) = self
+            .cur_vertex_buffers
+            .iter()
+            .map(|slot| {
+                let buffer = &self.buffers[slot.expect("Unbound vertex buffer")];
+                (buffer.current_buffer, buffer.current_offset)
+            })
+            .unzip();
+        let screen = self.cur_target.is_none();
+        let height = self.viewport.extent.height as f32;
+        let draw = super::recording::RecordedDraw {
+            pipeline: vk_pipeline,
+            pipeline_layout: shader.pipeline_layout,
+            descriptor_layout: shader.descriptor_set_layout,
+            uniform: (uniforms_size > 0).then(|| vk::DescriptorBufferInfo {
+                buffer: self.uniform_arenas[self.current_frame].buffer,
+                offset: 0,
+                range: uniforms_size,
+            }),
+            uniform_offset: uniform_offset
+                .map(|offset| u32::try_from(offset).expect("Uniform offset exceeds u32")),
+            images: (0..shader.images.len())
+                .map(|slot| self.pending.images[slot].unwrap_or(dummy_info))
+                .collect(),
+            // The screen flips Y; texture targets retain OpenGL row order.
+            viewport: vk::Viewport {
                 x: self.viewport.offset.x as f32,
-                y: if screen {
-                    self.viewport.offset.y as f32 + height
-                } else {
-                    self.viewport.offset.y as f32
-                },
+                y: self.viewport.offset.y as f32 + if screen { height } else { 0.0 },
                 width: self.viewport.extent.width as f32,
                 height: if screen { -height } else { height },
                 min_depth: 0.0,
                 max_depth: 1.0,
-            };
-            let scissor = vk::Rect2D {
-                offset: self.scissor.offset,
-                extent: self.scissor.extent,
-            };
-            let scissors = [scissor];
-            let viewports = [viewport];
-            self.device.cmd_set_viewport(cmd, 0, &viewports);
-            self.device.cmd_set_scissor(cmd, 0, &scissors);
-            let buffers = [descriptor_set];
-            let dynamic_offsets = uniform_offset.map_or(Vec::new(), |offset| vec![offset as u32]);
-            self.device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::GRAPHICS,
-                shader_module.pipeline_layout,
-                0,
-                &buffers,
-                &dynamic_offsets,
-            );
+            },
+            scissor: self.scissor,
+            index_buffer: index.current_buffer,
+            index_offset: index.current_offset,
+            index_type: vk_index_type(index_type),
+            first_index: u32::try_from(base_element).expect("Negative first index"),
+            index_count: u32::try_from(num_elements).expect("Negative index count"),
+            instance_count: u32::try_from(num_instances).expect("Negative instance count"),
+            vertex_buffers,
+            vertex_offsets,
+        };
 
-            self.device.cmd_bind_index_buffer(
-                cmd,
-                index_module.current_buffer,
-                index_module.current_offset,
-                vk_index_type(index_type),
+        if self.recorder.enabled() {
+            self.recorder.draws.push(draw);
+        } else {
+            let set = self.allocate_descriptor_set(draw.descriptor_layout);
+            draw.update_descriptors(&self.device, set);
+            draw.record(
+                &self.device,
+                self.command_buffers[self.acquired_image.unwrap()],
+                set,
             );
-            let mut vertex_buffers = Vec::with_capacity(self.cur_vertex_buffers.len());
-            let mut offsets = Vec::with_capacity(self.cur_vertex_buffers.len());
-            for slot in &self.cur_vertex_buffers {
-                let module = &self.buffers[slot.expect("Unbound vertex buffer")];
-                vertex_buffers.push(module.current_buffer);
-                offsets.push(module.current_offset);
-            }
-            self.device
-                .cmd_bind_vertex_buffers(cmd, 0, &vertex_buffers, &offsets);
-
-            self.device.cmd_draw_indexed(
-                cmd,
-                u32::try_from(num_elements).expect("Negative index count"),
-                u32::try_from(num_instances).expect("Negative instance count"),
-                u32::try_from(base_element).expect("Negative first index"),
-                0,
-                0,
-            );
-            self.cmd_dirty = true;
-
-            self.pending.uniform_offset = None;
         }
+        self.cmd_dirty = true;
+        self.pending.uniform_offset = None;
     }
 
     pub fn commit_frame(&mut self) {}
