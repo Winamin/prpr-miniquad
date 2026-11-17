@@ -1347,24 +1347,7 @@ impl VulkanContext {
         if from == to {
             return;
         }
-        let (src_stage, src_access) = layout_scope(from);
-        let (dst_stage, dst_access) = layout_scope(to);
-        let barrier = vk::ImageMemoryBarrier::builder()
-            .src_access_mask(src_access)
-            .dst_access_mask(dst_access)
-            .old_layout(from)
-            .new_layout(to)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(image)
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            })
-            .build();
+        let (src_stage, dst_stage, barrier) = image_barrier(image, aspect_mask, from, to);
         unsafe {
             self.device.cmd_pipeline_barrier(
                 cmd,
@@ -1568,6 +1551,37 @@ impl VulkanContext {
 // ---------------------------------------------------------------------
 // Shaders and layouts
 // ---------------------------------------------------------------------
+
+pub(super) fn image_barrier(
+    image: vk::Image,
+    aspect_mask: vk::ImageAspectFlags,
+    from: vk::ImageLayout,
+    to: vk::ImageLayout,
+) -> (
+    vk::PipelineStageFlags,
+    vk::PipelineStageFlags,
+    vk::ImageMemoryBarrier,
+) {
+    let (src_stage, src_access) = layout_scope(from);
+    let (dst_stage, dst_access) = layout_scope(to);
+    let barrier = vk::ImageMemoryBarrier::builder()
+        .src_access_mask(src_access)
+        .dst_access_mask(dst_access)
+        .old_layout(from)
+        .new_layout(to)
+        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+        .image(image)
+        .subresource_range(vk::ImageSubresourceRange {
+            aspect_mask,
+            base_mip_level: 0,
+            level_count: 1,
+            base_array_layer: 0,
+            layer_count: 1,
+        })
+        .build();
+    (src_stage, dst_stage, barrier)
+}
 
 fn layout_scope(layout: vk::ImageLayout) -> (vk::PipelineStageFlags, vk::AccessFlags) {
     match layout {

@@ -1,36 +1,6 @@
 use std::{convert::TryFrom, ptr};use ash::vk;use ash::vk::Handle;use crate::graphics::*;
-use super::resource::vk_index_type;
+use super::resource::{image_barrier, vk_index_type};
 use super::{VulkanContext, DEPTH_FORMAT, IMAGE_BINDING_BASE, MAX_FRAMES_IN_FLIGHT, UNIFORM_BINDING};
-
-fn source_scope(layout: vk::ImageLayout) -> (vk::PipelineStageFlags, vk::AccessFlags) {
-    match layout {
-        vk::ImageLayout::UNDEFINED => (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty()),
-        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL => (
-            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-        ),
-        vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL => (
-            vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
-            vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
-        ),
-        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
-            vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER,
-            vk::AccessFlags::SHADER_READ,
-        ),
-        vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
-            vk::PipelineStageFlags::TRANSFER,
-            vk::AccessFlags::TRANSFER_READ,
-        ),
-        vk::ImageLayout::TRANSFER_DST_OPTIMAL => (
-            vk::PipelineStageFlags::TRANSFER,
-            vk::AccessFlags::TRANSFER_WRITE,
-        ),
-        _ => (
-            vk::PipelineStageFlags::ALL_COMMANDS,
-            vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
-        ),
-    }
-}
 
 impl VulkanContext {
     pub(crate) fn record_submit<F>(&mut self, f: F)
@@ -1037,23 +1007,13 @@ impl VulkanContext {
             return;
         }
         let command_buffer = self.command_buffers[index];
-        let barrier = vk::ImageMemoryBarrier::builder()
-            .src_access_mask(vk::AccessFlags::MEMORY_READ)
-            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-            .old_layout(old_layout)
-            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-            .image(image)
-            .subresource_range(vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            })
-            .build();
-        self.pass_image_barrier(command_buffer, vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, barrier);
+        let (src, dst, barrier) = image_barrier(
+            image,
+            vk::ImageAspectFlags::COLOR,
+            old_layout,
+            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+        );
+        self.pass_image_barrier(command_buffer, src, dst, barrier);
         self.swapchain_image_layouts[index] = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
     }
 
@@ -1063,40 +1023,16 @@ impl VulkanContext {
     /// sampled (or written) by an earlier pass, and `vkCmdBeginRendering` does
     /// not transition on the application's behalf.
     fn transition_attachments(&mut self, pass: usize) {
-        let command_buffer = self.command_buffers[self.acquired_image.unwrap()];
         let module = self.passes[pass]
             .as_ref()
             .expect("the render pass has been deleted");
 
-        let mut indexes = vec![module.color.texture as usize];
-        if let Some(resolve) = module.resolve {
-            indexes.push(resolve.texture as usize);
-        }
-
-        for index in indexes {
-            let module = &self.textures[index];
-            if module.layout == vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL {
-                continue;
-            }
-            let (src_stage, src_access) = source_scope(module.layout);
-            let barrier = vk::ImageMemoryBarrier::builder()
-                .src_access_mask(src_access)
-                .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                .old_layout(module.layout)
-                .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(module.image)
-                .subresource_range(vk::ImageSubresourceRange {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .build();
-            self.pass_image_barrier(command_buffer, src_stage, vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT, barrier);
-            self.textures[index].layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+        let indexes = [Some(module.color), module.resolve];
+        for texture in indexes.iter().flatten() {
+            self.transition_pass_texture(
+                texture.texture as usize,
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+            );
         }
     }
 
@@ -1217,40 +1153,25 @@ impl VulkanContext {
     /// Recorded after `cmdEndRendering` because Vulkan rejects image barriers
     /// inside a dynamic rendering instance.
     fn transition_sampled_textures(&mut self) {
-        let command_buffer = self.command_buffers[self.acquired_image.unwrap()];
         for index in std::mem::take(&mut self.pending.sampled) {
-            let (image, from, aspect_mask) = {
-                let module = &self.textures[index];
-                let aspect_mask = if module.format == DEPTH_FORMAT {
-                    vk::ImageAspectFlags::DEPTH
-                } else {
-                    vk::ImageAspectFlags::COLOR
-                };
-                (module.image, module.layout, aspect_mask)
-            };
-            if from == vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL {
-                continue;
-            }
-            let (src_stage, src_access) = source_scope(from);
-            let barrier = vk::ImageMemoryBarrier::builder()
-                .src_access_mask(src_access)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ)
-                .old_layout(from)
-                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(image)
-                .subresource_range(vk::ImageSubresourceRange {
-                    aspect_mask,
-                    base_mip_level: 0,
-                    level_count: 1,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .build();
-            self.pass_image_barrier(command_buffer, src_stage, vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER, barrier);
-            self.textures[index].layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
+            self.transition_pass_texture(index, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
         }
+    }
+
+    fn transition_pass_texture(&mut self, index: usize, to: vk::ImageLayout) {
+        let module = &self.textures[index];
+        if module.layout == to {
+            return;
+        }
+        let aspect = if module.format == DEPTH_FORMAT {
+            vk::ImageAspectFlags::DEPTH
+        } else {
+            vk::ImageAspectFlags::COLOR
+        };
+        let (src, dst, barrier) = image_barrier(module.image, aspect, module.layout, to);
+        let command = self.command_buffers[self.acquired_image.unwrap()];
+        self.pass_image_barrier(command, src, dst, barrier);
+        self.textures[index].layout = to;
     }
 
     /// # Safety
