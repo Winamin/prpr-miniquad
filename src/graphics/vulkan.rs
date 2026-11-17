@@ -592,52 +592,36 @@ impl VulkanContext {
 
     fn create_stream_arenas(&mut self) {
         const STREAM_ARENA_SIZE: vk::DeviceSize = 1 << 22;
-        unsafe {
-            for _ in 0..MAX_FRAMES_IN_FLIGHT {
-                let (buffer, memory) = self.create_buffer(
-                    STREAM_ARENA_SIZE,
-                    vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER,
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                );
-                let mapped = self
-                    .device
-                    .map_memory(memory, 0, STREAM_ARENA_SIZE, vk::MemoryMapFlags::empty())
-                    .expect("Failed to map the stream arena") as *mut u8;
-                self.stream_arenas.push(StreamArena {
-                    buffer,
-                    memory,
-                    mapped,
-                    capacity: STREAM_ARENA_SIZE,
-                    offset: 0,
-                    retired: Vec::new(),
-                });
-            }
+        for _ in 0..MAX_FRAMES_IN_FLIGHT {
+            let (buffer, memory, mapped) = self.create_mapped_buffer(
+                STREAM_ARENA_SIZE,
+                vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER,
+            );
+            self.stream_arenas.push(StreamArena {
+                buffer,
+                memory,
+                mapped,
+                capacity: STREAM_ARENA_SIZE,
+                offset: 0,
+                retired: Vec::new(),
+            });
         }
     }
 
     /// Create the uniform arena of every frame slot.
     fn create_uniform_arenas(&mut self) {
-        unsafe {
-            for _ in 0..MAX_FRAMES_IN_FLIGHT {
-                let (buffer, memory) = self.create_buffer(
-                    UNIFORM_ARENA_SIZE,
-                    vk::BufferUsageFlags::UNIFORM_BUFFER,
-                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-                );
-                let mapped = self
-                    .device
-                    .map_memory(memory, 0, UNIFORM_ARENA_SIZE, vk::MemoryMapFlags::empty())
-                    .expect("Failed to map the uniform arena") as *mut u8;
-                self.uniform_arenas.push(UniformArena {
-                    buffer,
-                    memory,
-                    mapped,
-                    capacity: UNIFORM_ARENA_SIZE,
-                    offset: 0,
-                    alignment: self.uniform_alignment,
-                    retired: Vec::new(),
-                });
-            }
+        for _ in 0..MAX_FRAMES_IN_FLIGHT {
+            let (buffer, memory, mapped) =
+                self.create_mapped_buffer(UNIFORM_ARENA_SIZE, vk::BufferUsageFlags::UNIFORM_BUFFER);
+            self.uniform_arenas.push(UniformArena {
+                buffer,
+                memory,
+                mapped,
+                capacity: UNIFORM_ARENA_SIZE,
+                offset: 0,
+                alignment: self.uniform_alignment,
+                retired: Vec::new(),
+            });
         }
     }
 

@@ -135,6 +135,25 @@ impl VulkanContext {
         (buffer, memory)
     }
 
+    pub(crate) fn create_mapped_buffer(
+        &mut self,
+        size: vk::DeviceSize,
+        usage: vk::BufferUsageFlags,
+    ) -> (vk::Buffer, vk::DeviceMemory, *mut u8) {
+        unsafe {
+            let (buffer, memory) = self.create_buffer(
+                size,
+                usage,
+                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+            );
+            let mapped = self
+                .device
+                .map_memory(memory, 0, size, vk::MemoryMapFlags::empty())
+                .expect("Failed to map buffer memory") as *mut u8;
+            (buffer, memory, mapped)
+        }
+    }
+
     /// Allocate an image and bind memory of the requested properties to it.
     pub(crate) unsafe fn create_image(
         &mut self,
@@ -648,15 +667,10 @@ impl VulkanContext {
                 capacity *= 2;
             }
             let used = self.stream_arenas[slot].offset;
-            let (buffer, memory) = self.create_buffer(
+            let (buffer, memory, mapped) = self.create_mapped_buffer(
                 capacity,
                 vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
             );
-            let mapped = self
-                .device
-                .map_memory(memory, 0, capacity, vk::MemoryMapFlags::empty())
-                .expect("Failed to map the stream arena") as *mut u8;
 
             let arena = &mut self.stream_arenas[slot];
             ptr::copy_nonoverlapping(arena.mapped, mapped, used as usize);

@@ -1321,15 +1321,8 @@ impl VulkanContext {
                 capacity *= 2;
             }
             let used = self.uniform_arenas[slot].offset;
-            let (buffer, memory) = self.create_buffer(
-                capacity,
-                vk::BufferUsageFlags::UNIFORM_BUFFER,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            );
-            let mapped = self
-                .device
-                .map_memory(memory, 0, capacity, vk::MemoryMapFlags::empty())
-                .expect("Failed to map the uniform arena") as *mut u8;
+            let (buffer, memory, mapped) =
+                self.create_mapped_buffer(capacity, vk::BufferUsageFlags::UNIFORM_BUFFER);
 
             let arena = &mut self.uniform_arenas[slot];
             ptr::copy_nonoverlapping(arena.mapped, mapped, used as usize);
