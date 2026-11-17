@@ -1087,11 +1087,15 @@ impl Context {
     }
 
     pub fn apply_uniforms<U>(&mut self, uniforms: &U) {
-        self.apply_uniforms_from_bytes(uniforms as *const _ as *const u8, std::mem::size_of::<U>())
+        unsafe {
+            self.apply_uniforms_from_bytes(uniforms as *const _ as *const u8, std::mem::size_of::<U>())
+        }
     }
 
     #[doc(hidden)]
-    pub fn apply_uniforms_from_bytes(&mut self, uniform_ptr: *const u8, size: usize) {
+    /// # Safety
+    /// `uniform_ptr` must address `size` readable bytes in the bound shader's uniform layout.
+    pub unsafe fn apply_uniforms_from_bytes(&mut self, uniform_ptr: *const u8, size: usize) {
         match &mut self.backend {
             GraphicsBackend::OpenGL(ctx) => ctx.apply_uniforms_from_bytes(uniform_ptr, size),
             #[cfg(feature = "vulkan")]
@@ -1485,29 +1489,35 @@ impl GraphicsContext {
     }
 
     pub fn apply_uniforms<U>(&mut self, uniforms: &U) {
-        self.apply_uniforms_from_bytes(uniforms as *const _ as *const u8, std::mem::size_of::<U>())
+        unsafe {
+            self.apply_uniforms_from_bytes(uniforms as *const _ as *const u8, std::mem::size_of::<U>())
+        }
     }
 
     #[doc(hidden)]
-    /// Apply uniforms data from array of bytes with very special layout.
-    /// Hidden because `apply_uniforms` is the recommended and safer way to work with uniforms.
-    pub fn apply_uniforms_from_bytes(&mut self, uniform_ptr: *const u8, size: usize) {
+    /// # Safety
+    /// `uniform_ptr` must address `size` readable bytes in the bound shader's uniform layout.
+    pub unsafe fn apply_uniforms_from_bytes(&mut self, uniform_ptr: *const u8, size: usize) {
         let pip = &self.pipelines[self.cache.cur_pipeline.unwrap().0];
         let shader = &self.shaders[pip.shader.0];
 
-        let mut offset = 0;
+        let mut offset = 0usize;
 
-        for (_, uniform) in shader.uniforms.iter().enumerate() {
+        for uniform in &shader.uniforms {
             use UniformType::*;
 
+            let uniform_size = uniform.uniform_type.size()
+                .checked_mul(uniform.array_count as usize)
+                .expect("Uniform size overflow");
+            let end = offset.checked_add(uniform_size).expect("Uniform offset overflow");
             assert!(
-                offset <= size - uniform.uniform_type.size() / 4,
+                end <= size,
                 "Uniforms struct does not match shader uniforms layout"
             );
 
             unsafe {
-                let data = (uniform_ptr as *const f32).offset(offset as isize);
-                let data_int = (uniform_ptr as *const i32).offset(offset as isize);
+                let data = uniform_ptr.add(offset) as *const f32;
+                let data_int = uniform_ptr.add(offset) as *const i32;
 
                 if let Some(gl_loc) = uniform.gl_loc {
                     match uniform.uniform_type {
@@ -1541,7 +1551,7 @@ impl GraphicsContext {
                     }
                 }
             }
-            offset += uniform.uniform_type.size() / 4 * uniform.array_count as usize;
+            offset = end;
         }
     }
 

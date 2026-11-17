@@ -1253,15 +1253,14 @@ impl VulkanContext {
         }
     }
 
-    pub fn apply_uniforms_from_bytes(&mut self, uniform_ptr: *const u8, size: usize) {
+    /// # Safety
+    /// `uniform_ptr` must address `size` readable bytes in the bound shader's uniform layout.
+    pub unsafe fn apply_uniforms_from_bytes(&mut self, uniform_ptr: *const u8, size: usize) {
         let pipeline = self
             .cur_pipeline
             .expect("apply_uniforms without a bound pipeline");
         let shader = self.pipelines[pipeline.0].shader;
-        let (buffer_size, offsets) = {
-            let module = &self.shaders[shader];
-            (module.uniforms_size, module.uniform_offsets.clone())
-        };
+        let buffer_size = self.shaders[shader].uniforms_size;
         if buffer_size == 0 {
             return;
         }
@@ -1281,7 +1280,7 @@ impl VulkanContext {
             let mapped = self.uniform_arenas[self.current_frame]
                 .mapped
                 .add(offset as usize);
-            for (tight, std140, element, stride, count) in offsets.iter() {
+            for (tight, std140, element, stride, count) in &self.shaders[shader].uniform_offsets {
                 assert!(
                     *tight as usize + *count as usize * *element as usize <= size,
                     "Uniforms struct does not match shader uniforms layout"
