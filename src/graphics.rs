@@ -3,7 +3,7 @@ use std::{ffi::CString, mem};
 mod texture;
 
 #[cfg(feature = "vulkan")]
-mod vulkan;
+pub mod vulkan;
 
 use crate::native::gl::*;
 

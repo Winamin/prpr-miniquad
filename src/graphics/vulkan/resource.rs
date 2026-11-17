@@ -200,16 +200,8 @@ impl VulkanContext {
     ) -> Result<Shader, ShaderError> {
         let (uniform_offsets, uniforms_size) = std140_layout(&meta.uniforms);
 
-        let vertex = compile_glsl(vertex_source, shaderc::ShaderKind::Vertex, "vertex")
-            .map_err(|error| ShaderError::CompilationError {
-                shader_type: ShaderType::Vertex,
-                error_message: error,
-            })?;
-        let fragment = compile_glsl(fragment_source, shaderc::ShaderKind::Fragment, "fragment")
-            .map_err(|error| ShaderError::CompilationError {
-                shader_type: ShaderType::Fragment,
-                error_message: error,
-            })?;
+        let (vertex, fragment) =
+            super::shader::compile_glsl(vertex_source, fragment_source, &meta)?;
 
         unsafe {
             let vertex = self
@@ -252,7 +244,7 @@ impl VulkanContext {
                         .binding(IMAGE_BINDING_BASE + slot as u32)
                         .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                         .descriptor_count(1)
-                        .stage_flags(vk::ShaderStageFlags::FRAGMENT)
+                        .stage_flags(vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT)
                         .build(),
                 );
             }
@@ -260,8 +252,7 @@ impl VulkanContext {
             let descriptor_set_layout = self
                 .device
                 .create_descriptor_set_layout(
-                    &vk::DescriptorSetLayoutCreateInfo::builder()
-                        .bindings(&bindings),
+                    &vk::DescriptorSetLayoutCreateInfo::builder().bindings(&bindings),
                     None,
                 )
                 .expect("Failed to create the descriptor set layout");
@@ -1566,9 +1557,10 @@ impl VulkanContext {
 
 fn layout_scope(layout: vk::ImageLayout) -> (vk::PipelineStageFlags, vk::AccessFlags) {
     match layout {
-        vk::ImageLayout::UNDEFINED => {
-            (vk::PipelineStageFlags::TOP_OF_PIPE, vk::AccessFlags::empty())
-        }
+        vk::ImageLayout::UNDEFINED => (
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::AccessFlags::empty(),
+        ),
         vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL => (
             vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
             vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
@@ -1579,7 +1571,7 @@ fn layout_scope(layout: vk::ImageLayout) -> (vk::PipelineStageFlags, vk::AccessF
             vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
         ),
         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
-            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER,
             vk::AccessFlags::SHADER_READ,
         ),
         vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
@@ -1604,21 +1596,6 @@ fn widen_indices(data: *const u8, size: usize) -> Vec<u8> {
         wide.extend_from_slice(&(*byte as u16).to_ne_bytes());
     }
     wide
-}
-
-fn compile_glsl(source: &str, kind: shaderc::ShaderKind, name: &str) -> Result<Vec<u32>, String> {
-    let compiler = shaderc::Compiler::new().map_err(|error| error.to_string())?;
-    let mut options = shaderc::CompileOptions::new().map_err(|error| error.to_string())?;
-    options.set_source_language(shaderc::SourceLanguage::GLSL);
-    options.set_target_env(shaderc::TargetEnv::Vulkan, shaderc::EnvVersion::Vulkan1_1 as u32);
-    options.set_auto_bind_uniforms(true);
-    options.set_auto_map_locations(true);
-    options.set_optimization_level(shaderc::OptimizationLevel::Performance);
-
-    compiler
-        .compile_into_spirv(source, kind, name, "main", Some(&options))
-        .map(|artifact| artifact.as_binary().to_vec())
-        .map_err(|error| error.to_string())
 }
 
 fn uniform_alignment(uniform_type: UniformType) -> u32 {

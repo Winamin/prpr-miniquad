@@ -14,7 +14,7 @@ fn source_scope(layout: vk::ImageLayout) -> (vk::PipelineStageFlags, vk::AccessF
             vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
         ),
         vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL => (
-            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER,
             vk::AccessFlags::SHADER_READ,
         ),
         vk::ImageLayout::TRANSFER_SRC_OPTIMAL => (
@@ -1248,7 +1248,7 @@ impl VulkanContext {
                     layer_count: 1,
                 })
                 .build();
-            self.pass_image_barrier(command_buffer, src_stage, vk::PipelineStageFlags::FRAGMENT_SHADER, barrier);
+            self.pass_image_barrier(command_buffer, src_stage, vk::PipelineStageFlags::VERTEX_SHADER | vk::PipelineStageFlags::FRAGMENT_SHADER, barrier);
             self.textures[index].layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         }
     }

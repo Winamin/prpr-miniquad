@@ -15,6 +15,8 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use crate::graphics::*;
 
 mod frame;
+mod shader;
+pub use shader::{compile_glsl, translate_glsl};
 mod resource;
 mod recording;
 mod submission;
