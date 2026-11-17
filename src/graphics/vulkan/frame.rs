@@ -32,10 +32,13 @@ impl VulkanContext {
                 .expect("Failed to end the command buffer");
 
             let command_buffers = [command_buffer];
-            let submit_info = vk::SubmitInfo::builder()
-                .command_buffers(&command_buffers);
+            let submit_info = vk::SubmitInfo::builder().command_buffers(&command_buffers);
             self.device
-                .queue_submit(self.graphics_queue, &[submit_info.build()], vk::Fence::null())
+                .queue_submit(
+                    self.graphics_queue,
+                    &[submit_info.build()],
+                    vk::Fence::null(),
+                )
                 .expect("Failed to submit the command buffer");
             self.device
                 .queue_wait_idle(self.graphics_queue)
@@ -47,12 +50,7 @@ impl VulkanContext {
         self.release_frame_resources();
     }
 
-    /// Submit everything recorded so far and start a new command buffer.
-    ///
-    /// Some callers read a render target back in the middle of a frame (video
-    /// export renders every frame without yielding to the event loop). Their
-    /// copy commands are submitted on their own, so the draws they depend on
-    /// have to reach the queue first.
+    /// Submit pending draws before a synchronous transfer reads their output.
     pub(crate) fn flush_recording(&mut self) -> bool {
         if !self.recording || !self.frame_active || !self.cmd_dirty {
             return false;
@@ -69,17 +67,12 @@ impl VulkanContext {
             let command_buffers = [command_buffer];
             let wait_semaphores = [self.frame_wait];
             let wait_mask = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
-            let submit_info = if self.frame_wait_pending {
-                vk::SubmitInfo::builder()
-                    .wait_semaphores(&wait_semaphores)
-                    .wait_dst_stage_mask(&wait_mask)
-                    .command_buffers(&command_buffers)
-                    .build()
-            } else {
-                vk::SubmitInfo::builder()
-                    .command_buffers(&command_buffers)
-                    .build()
-            };
+            let wait_count = usize::from(self.frame_wait_pending);
+            let submit_info = vk::SubmitInfo::builder()
+                .wait_semaphores(&wait_semaphores[..wait_count])
+                .wait_dst_stage_mask(&wait_mask[..wait_count])
+                .command_buffers(&command_buffers)
+                .build();
             self.device
                 .queue_submit(self.graphics_queue, &[submit_info], vk::Fence::null())
                 .expect("Failed to submit the recorded frame");
@@ -97,21 +90,28 @@ impl VulkanContext {
             return;
         }
         let image_index = self.acquired_image.unwrap();
-        unsafe {
-            self.free_allocated_sets();
-            let slot = self.current_frame;
-            for (buffer, memory) in self.uniform_arenas[slot].retired.drain(..) {
-                self.device.destroy_buffer(buffer, None);
-                self.device.free_memory(memory, None);
-            }
-            self.uniform_arenas[slot].offset = 0;
-            for (buffer, memory) in self.stream_arenas[slot].retired.drain(..) {
-                self.device.destroy_buffer(buffer, None);
-                self.device.free_memory(memory, None);
-            }
-            self.stream_arenas[slot].offset = 0;
+        self.reset_frame_storage();
+        self.restart_command_buffer(self.command_buffers[image_index]);
+        self.frame_submitted = false;
+    }
 
-            let command_buffer = self.command_buffers[image_index];
+    // The caller waits for this slot's GPU work before reusing its storage.
+    fn reset_frame_storage(&mut self) {
+        self.free_allocated_sets();
+        let uniform = &mut self.uniform_arenas[self.current_frame];
+        let stream = &mut self.stream_arenas[self.current_frame];
+        for (buffer, memory) in uniform.retired.drain(..).chain(stream.retired.drain(..)) {
+            unsafe {
+                self.device.destroy_buffer(buffer, None);
+                self.device.free_memory(memory, None);
+            }
+        }
+        uniform.offset = 0;
+        stream.offset = 0;
+    }
+
+    fn restart_command_buffer(&self, command_buffer: vk::CommandBuffer) {
+        unsafe {
             self.device
                 .reset_command_buffer(
                     command_buffer,
@@ -124,14 +124,15 @@ impl VulkanContext {
                 .begin_command_buffer(command_buffer, &begin_info)
                 .expect("Failed to begin the command buffer");
         }
-        self.frame_submitted = false;
     }
 
     fn begin_frame(&mut self) {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::begin_frame"));
+        let _span =
+            crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::begin_frame"));
         let mut prepared = if let Some(worker) = &mut self.submission {
-            let (image, recreate) = worker.wait_prepared()
+            let (image, recreate) = worker
+                .wait_prepared()
                 .expect("Failed to submit or acquire the next frame");
             self.presentation_needs_recreate |= recreate;
             image
@@ -143,29 +144,17 @@ impl VulkanContext {
             let wait_start = std::time::Instant::now();
             {
                 #[cfg(feature = "tracy")]
-                let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::wait_frame_fence (wall time)"));
+                let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!(
+                    "Vulkan::wait_frame_fence (wall time)"
+                ));
                 self.device
-                    .wait_for_fences(&[fence], true, std::u64::MAX)
+                    .wait_for_fences(&[fence], true, u64::MAX)
                     .expect("Failed to wait for the frame fence");
             }
             self.frame_wait_ns = self
                 .frame_wait_ns
                 .saturating_add(wait_start.elapsed().as_nanos() as u64);
-            self.free_allocated_sets();
-
-            // The frame that used this slot has finished, so the arenas it
-            // outgrew are idle and the slot starts over with an empty one.
-            let slot = self.current_frame;
-            for (buffer, memory) in self.uniform_arenas[slot].retired.drain(..) {
-                self.device.destroy_buffer(buffer, None);
-                self.device.free_memory(memory, None);
-            }
-            self.uniform_arenas[slot].offset = 0;
-            for (buffer, memory) in self.stream_arenas[slot].retired.drain(..) {
-                self.device.destroy_buffer(buffer, None);
-                self.device.free_memory(memory, None);
-            }
-            self.stream_arenas[slot].offset = 0;
+            self.reset_frame_storage();
 
             // A prepared image was acquired by the worker before it started
             // presenting. Recording into it accesses neither the queue nor
@@ -183,17 +172,23 @@ impl VulkanContext {
             let (image_index, slot, suboptimal) = loop {
                 let slot = self.acquire_slot;
                 if let Some(image) = prepared.take() {
-                    assert_eq!(image.swapchain, self.swapchain,
-                        "prepared image belongs to an old swapchain");
-                    assert_eq!(image.semaphore, self.image_available[slot],
-                        "prepared image used an unexpected semaphore");
+                    assert_eq!(
+                        image.swapchain, self.swapchain,
+                        "prepared image belongs to an old swapchain"
+                    );
+                    assert_eq!(
+                        image.semaphore, self.image_available[slot],
+                        "prepared image used an unexpected semaphore"
+                    );
                     break (image.image_index, slot, image.suboptimal);
                 }
                 #[cfg(feature = "tracy")]
-                let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::acquire_next_image (wall time)"));
+                let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!(
+                    "Vulkan::acquire_next_image (wall time)"
+                ));
                 match self.swapchain_loader.acquire_next_image(
                     self.swapchain,
-                    std::u64::MAX,
+                    u64::MAX,
                     self.image_available[slot],
                     vk::Fence::null(),
                 ) {
@@ -227,18 +222,7 @@ impl VulkanContext {
             // holds is undefined.
             self.swapchain_image_layouts[image_index] = vk::ImageLayout::UNDEFINED;
 
-            let command_buffer = self.command_buffers[image_index];
-            self.device
-                .reset_command_buffer(
-                    command_buffer,
-                    vk::CommandBufferResetFlags::RELEASE_RESOURCES,
-                )
-                .expect("Failed to reset the command buffer");
-            let begin_info = vk::CommandBufferBeginInfo::builder()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
-            self.device
-                .begin_command_buffer(command_buffer, &begin_info)
-                .expect("Failed to begin the command buffer");
+            self.restart_command_buffer(self.command_buffers[image_index]);
 
             self.frame_wait_pending = true;
             self.recording = true;
@@ -334,34 +318,11 @@ impl VulkanContext {
                 Ok(()) => {}
                 Err(e) => panic!("offscreen frame fence wait failed/timeout: {:?}", e),
             }
-            self.free_allocated_sets();
-            for (buffer, memory) in self.uniform_arenas[slot].retired.drain(..) {
-                self.device.destroy_buffer(buffer, None);
-                self.device.free_memory(memory, None);
-            }
-            self.uniform_arenas[slot].offset = 0;
-            for (buffer, memory) in self.stream_arenas[slot].retired.drain(..) {
-                self.device.destroy_buffer(buffer, None);
-                self.device.free_memory(memory, None);
-            }
-            self.stream_arenas[slot].offset = 0;
+            self.reset_frame_storage();
             self.device
                 .reset_fences(&[fence])
                 .expect("Failed to reset the offscreen frame fence");
-            let command_buffer = self.command_buffers[slot];
-            self.device
-                .reset_command_buffer(
-                    command_buffer,
-                    vk::CommandBufferResetFlags::RELEASE_RESOURCES,
-                )
-                .expect("Failed to reset the offscreen command buffer");
-            self.device
-                .begin_command_buffer(
-                    command_buffer,
-                    &vk::CommandBufferBeginInfo::builder()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )
-                .expect("Failed to begin the offscreen command buffer");
+            self.restart_command_buffer(self.command_buffers[slot]);
         }
         self.acquired_image = Some(slot);
         self.frame_wait_pending = false;
