@@ -7,7 +7,7 @@ use crate::{
 
 use std::{
     ptr::{self, null_mut},
-    time::SystemTime,
+    sync::OnceLock,
 };
 
 use winapi::{
@@ -18,6 +18,7 @@ use winapi::{
     },
     um::{
         libloaderapi::{FreeLibrary, GetModuleHandleW, GetProcAddress, LoadLibraryA},
+        profileapi::{QueryPerformanceCounter, QueryPerformanceFrequency},
         shellscalingapi::*,
         wingdi::*,
         winuser::*,
@@ -242,11 +243,18 @@ unsafe fn convert_to_absolute(hwnd: HWND, x: i32, y: i32) -> (f32, f32) {
     (x as f32, y as f32)
 }
 
-fn get_uptime() -> f64 {
-    let start = SystemTime::UNIX_EPOCH;
-    let now = SystemTime::now();
-    let duration = now.duration_since(start).expect("Time went backwards");
-    duration.as_secs() as f64 + duration.subsec_nanos() as f64 * 1e-9
+pub fn get_uptime() -> f64 {
+    // Input events and Phira's judge must use the same high precision clock.
+    // Keep the reciprocal multiplication used by Phira's previous backend.
+    static FREQUENCY_INVERSE: OnceLock<f64> = OnceLock::new();
+    let inverse = *FREQUENCY_INVERSE.get_or_init(|| {
+        let mut frequency: i64 = 0;
+        unsafe { QueryPerformanceFrequency(&mut frequency as *mut i64 as *mut _) };
+        1.0 / frequency as f64
+    });
+    let mut counter: i64 = 0;
+    unsafe { QueryPerformanceCounter(&mut counter as *mut i64 as *mut _) };
+    counter as f64 * inverse
 }
 
 unsafe fn key_mods() -> KeyMods {
