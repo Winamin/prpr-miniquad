@@ -243,17 +243,26 @@ impl SubmissionWorker {
         }
     }
 
+    fn wait_while(&mut self, pending: impl Fn(&Self) -> bool) -> PresentResult {
+        let mut recreate = false;
+        while pending(self) {
+            let event = self
+                .completed
+                .recv()
+                .expect("Vulkan submission thread stopped");
+            recreate |= self.complete(event)?;
+        }
+        Ok(recreate)
+    }
+
     /// Wait only for submission and nonblocking acquisition, leaving the
     /// current present call free to run while the context records next frame.
     pub fn wait_prepared(&mut self) -> Result<(Option<PreparedImage>, bool), vk::Result> {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span(crate::tracy::span_location!("Vulkan::submit_wait_prepared (wall time)"));
-        let mut recreate = false;
-        while self.acquiring {
-            let event = self.completed.recv()
-                .expect("Vulkan submission thread stopped");
-            recreate |= self.complete(event)?;
-        }
+        let _span = crate::tracy::span(crate::tracy::span_location!(
+            "Vulkan::submit_wait_prepared (wall time)"
+        ));
+        let recreate = self.wait_while(|worker| worker.acquiring)?;
         Ok((self.prepared.take(), recreate))
     }
 
@@ -265,16 +274,10 @@ impl SubmissionWorker {
 
     pub fn wait_slot(&mut self, slot: usize) -> PresentResult {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span(crate::tracy::span_location!("Vulkan::submit_wait_slot (wall time)"));
-        let mut recreate = false;
-        while self.pending[slot] {
-            let completion = self
-                .completed
-                .recv()
-                .expect("Vulkan submission thread stopped");
-            recreate |= self.complete(completion)?;
-        }
-        Ok(recreate)
+        let _span = crate::tracy::span(crate::tracy::span_location!(
+            "Vulkan::submit_wait_slot (wall time)"
+        ));
+        self.wait_while(|worker| worker.pending[slot])
     }
 
     /// Transfer exclusive queue access back to the calling thread. This only
