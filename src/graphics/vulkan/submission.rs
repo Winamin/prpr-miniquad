@@ -132,27 +132,14 @@ pub(super) struct SubmissionWorker {
 
 impl SubmissionWorker {
     pub fn new(device: &Device, swapchain: &Swapchain, queue: vk::Queue) -> Option<Self> {
-        let enabled = std::env::var("PRPR_VULKAN_SUBMIT_THREAD")
-            .map(|value| {
-                !matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "0" | "false" | "off"
-                )
-            })
-            .unwrap_or(true);
-        if !enabled {
+        if !super::env_enabled("PRPR_VULKAN_SUBMIT_THREAD") {
             return None;
         }
         let device = device.clone();
         let swapchain = swapchain.clone();
-        let mut worker = Self::spawn(move |frame, prepared| {
-            frame.execute(&device, &swapchain, queue, prepared)
-        });
-        worker.preacquire = std::env::var("PRPR_VULKAN_PREACQUIRE")
-            .map(|value| {
-                !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off")
-            })
-            .unwrap_or(true);
+        let mut worker =
+            Self::spawn(move |frame, prepared| frame.execute(&device, &swapchain, queue, prepared));
+        worker.preacquire = super::env_enabled("PRPR_VULKAN_PREACQUIRE");
         Some(worker)
     }
 

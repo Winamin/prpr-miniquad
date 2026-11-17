@@ -1179,6 +1179,15 @@ pub(crate) fn cstr(name: &str) -> &'static CStr {
         .expect("layer and extension names must not contain interior nul bytes")
 }
 
+pub(super) fn env_enabled(name: &str) -> bool {
+    std::env::var(name).map_or(true, |value| {
+        !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "off"
+        )
+    })
+}
+
 pub(crate) fn create_semaphore(device: &Device) -> vk::Semaphore {
     unsafe {
         device

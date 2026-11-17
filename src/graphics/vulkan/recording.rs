@@ -509,10 +509,7 @@ impl CommandRecorder {
         } else {
             None
         };
-        let cache_descriptors = std::env::var("PRPR_VULKAN_DESCRIPTOR_CACHE")
-            .map_or(true, |value| {
-                !matches!(value.as_str(), "0" | "false" | "off")
-            });
+        let cache_descriptors = super::env_enabled("PRPR_VULKAN_DESCRIPTOR_CACHE");
         let workers = (0..if pool.is_some() { threads } else { 0 })
             .map(|_| RecordingWorker {
                 frames: (0..MAX_FRAMES_IN_FLIGHT)
