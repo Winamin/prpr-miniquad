@@ -52,6 +52,7 @@ impl Context {
     // Context should always be passed to event handlers through "with_display"
     pub(crate) fn with_display(&mut self, display: &mut dyn NativeDisplay) -> &mut Context {
         self.display = Some(display);
+        #[allow(irrefutable_let_patterns)]
         if let GraphicsBackend::OpenGL(ctx) = &mut self.backend {
             ctx.display = Some(display);
         }

@@ -1,6 +1,9 @@
-use std::{convert::TryFrom, ptr};use ash::vk;use ash::vk::Handle;use crate::graphics::*;
 use super::resource::{image_barrier, vk_index_type};
 use super::{VulkanContext, DEPTH_FORMAT, MAX_FRAMES_IN_FLIGHT};
+use crate::graphics::*;
+use ash::vk;
+use ash::vk::Handle;
+use std::{convert::TryFrom, ptr};
 
 impl VulkanContext {
     pub(crate) fn record_submit<F>(&mut self, f: F)
@@ -639,7 +642,11 @@ impl VulkanContext {
                     base_array_layer: 0,
                     layer_count: 1,
                 })
-                .image_extent(vk::Extent3D { width, height, depth: 1 })
+                .image_extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                })
                 .build();
             let uv_region = vk::BufferImageCopy::builder()
                 .buffer_offset(width as u64 * height as u64)
@@ -678,7 +685,10 @@ impl VulkanContext {
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[back_to_attachment(y, y_layout), back_to_attachment(uv, uv_layout)],
+                &[
+                    back_to_attachment(y, y_layout),
+                    back_to_attachment(uv, uv_layout),
+                ],
             );
         }
     }
@@ -702,11 +712,7 @@ impl VulkanContext {
             let command_buffers = [command_buffer];
             let submit = vk::SubmitInfo::builder().command_buffers(&command_buffers);
             self.device
-                .queue_submit(
-                    self.graphics_queue,
-                    &[submit.build()],
-                    self.in_flight[slot],
-                )
+                .queue_submit(self.graphics_queue, &[submit.build()], self.in_flight[slot])
                 .expect("Failed to submit the offscreen frame");
         }
         self.current_frame = (slot + 1) % MAX_FRAMES_IN_FLIGHT;
@@ -754,7 +760,16 @@ impl VulkanContext {
         }
         self.transition_sampled_textures();
 
-        let (color_view, resolve_view, depth_view, samples, width, height, color_format, depth_format) = match pass {
+        let (
+            color_view,
+            resolve_view,
+            depth_view,
+            samples,
+            width,
+            height,
+            color_format,
+            depth_format,
+        ) = match pass {
             None => {
                 self.transition_swapchain_image();
                 (
@@ -775,11 +790,9 @@ impl VulkanContext {
                     .expect("the render pass has been deleted");
                 (
                     self.textures[module.color.texture as usize].view,
-                    module
-                        .resolve
-                        .map_or(vk::ImageView::null(), |resolve| {
-                            self.textures[resolve.texture as usize].view
-                        }),
+                    module.resolve.map_or(vk::ImageView::null(), |resolve| {
+                        self.textures[resolve.texture as usize].view
+                    }),
                     module.depth.map_or(vk::ImageView::null(), |depth| {
                         self.textures[depth.texture as usize].view
                     }),
@@ -787,9 +800,9 @@ impl VulkanContext {
                     module.color.width,
                     module.color.height,
                     self.textures[module.color.texture as usize].format,
-                    module
-                        .depth
-                        .map_or(DEPTH_FORMAT, |depth| self.textures[depth.texture as usize].format),
+                    module.depth.map_or(DEPTH_FORMAT, |depth| {
+                        self.textures[depth.texture as usize].format
+                    }),
                 )
             }
         };
@@ -835,38 +848,34 @@ impl VulkanContext {
 
         let color_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         let has_resolve = resolve_view != vk::ImageView::null();
-        let color_attachments = [
-            vk::RenderingAttachmentInfo::builder()
-                .image_view(color_view)
-                .image_layout(color_layout)
-                .resolve_mode(if has_resolve {
-                    vk::ResolveModeFlags::AVERAGE
-                } else {
-                    vk::ResolveModeFlags::NONE
-                })
-                .resolve_image_view(resolve_view)
-                .resolve_image_layout(if has_resolve {
-                    vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
-                } else {
-                    vk::ImageLayout::UNDEFINED
-                })
-                .load_op(load_op)
-                .store_op(vk::AttachmentStoreOp::STORE)
-                .clear_value(clear)
-                .build(),
-        ];
+        let color_attachments = [vk::RenderingAttachmentInfo::builder()
+            .image_view(color_view)
+            .image_layout(color_layout)
+            .resolve_mode(if has_resolve {
+                vk::ResolveModeFlags::AVERAGE
+            } else {
+                vk::ResolveModeFlags::NONE
+            })
+            .resolve_image_view(resolve_view)
+            .resolve_image_layout(if has_resolve {
+                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL
+            } else {
+                vk::ImageLayout::UNDEFINED
+            })
+            .load_op(load_op)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .clear_value(clear)
+            .build()];
         let has_depth = depth_view != vk::ImageView::null();
-        let depth_attachments = [
-            vk::RenderingAttachmentInfo::builder()
-                .image_view(depth_view)
-                .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-                .load_op(load_op)
-                .store_op(vk::AttachmentStoreOp::STORE)
-                .clear_value(vk::ClearValue {
-                    depth_stencil: clear_depth,
-                })
-                .build(),
-        ];
+        let depth_attachments = [vk::RenderingAttachmentInfo::builder()
+            .image_view(depth_view)
+            .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+            .load_op(load_op)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .clear_value(vk::ClearValue {
+                depth_stencil: clear_depth,
+            })
+            .build()];
 
         let area = vk::Rect2D {
             offset: vk::Offset2D { x: 0, y: 0 },
@@ -887,7 +896,15 @@ impl VulkanContext {
         };
 
         if self.recorder.enabled() {
-            self.recorder.begin(area, color_attachments[0], if has_depth { Some(depth_attachments[0]) } else { None });
+            self.recorder.begin(
+                area,
+                color_attachments[0],
+                if has_depth {
+                    Some(depth_attachments[0])
+                } else {
+                    None
+                },
+            );
         } else {
             unsafe {
                 self.device.cmd_begin_rendering(
@@ -914,7 +931,11 @@ impl VulkanContext {
             return;
         }
         if self.recorder.enabled() {
-            self.recorder.batch(self.cur_color_format, self.cur_depth_format, self.cur_samples);
+            self.recorder.batch(
+                self.cur_color_format,
+                self.cur_depth_format,
+                self.cur_samples,
+            );
             self.recorder.end();
         } else {
             unsafe {
@@ -932,9 +953,17 @@ impl VulkanContext {
         let _span = crate::tracy::span(crate::tracy::span_location!("Vulkan::flush_draw_commands"));
         if self.recorder.enabled() && self.frame_active {
             if self.pass_open {
-                self.recorder.batch(self.cur_color_format, self.cur_depth_format, self.cur_samples);
+                self.recorder.batch(
+                    self.cur_color_format,
+                    self.cur_depth_format,
+                    self.cur_samples,
+                );
             }
-            self.recorder.execute(&self.device, self.command_buffers[self.acquired_image.unwrap()], self.current_frame);
+            self.recorder.execute(
+                &self.device,
+                self.command_buffers[self.acquired_image.unwrap()],
+                self.current_frame,
+            );
         }
     }
 
@@ -949,7 +978,15 @@ impl VulkanContext {
             self.recorder.barrier(src, dst, image);
         } else {
             unsafe {
-                self.device.cmd_pipeline_barrier(command, src, dst, vk::DependencyFlags::empty(), &[], &[], &[image]);
+                self.device.cmd_pipeline_barrier(
+                    command,
+                    src,
+                    dst,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[image],
+                );
             }
         }
     }
@@ -1067,7 +1104,8 @@ impl VulkanContext {
         let images = self.shaders[shader].images.len();
 
         if bindings.vertex_buffers.len() > self.cur_vertex_buffers.len() {
-            self.cur_vertex_buffers.resize(bindings.vertex_buffers.len(), None);
+            self.cur_vertex_buffers
+                .resize(bindings.vertex_buffers.len(), None);
         }
         for (slot, buffer) in bindings.vertex_buffers.iter().enumerate() {
             self.cur_vertex_buffers[slot] = Some(buffer.gl_buf as usize);
@@ -1319,7 +1357,8 @@ impl VulkanContext {
 
     pub fn present(&mut self) {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::present"));
+        let _span =
+            crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::present"));
         if !self.frame_active {
             return;
         }
@@ -1373,18 +1412,26 @@ impl VulkanContext {
             image_index: image_index as u32,
             // begin_frame waited on this slot's fence, which also retires any
             // older submission that used the next round-robin semaphore.
-            next_acquire: self.submission.as_ref()
+            next_acquire: self
+                .submission
+                .as_ref()
                 // With fewer images, the next semaphore can still be used by
                 // the other frame slot. Keep the drained acquisition path.
-                .filter(|worker| worker.preacquire_enabled()
-                    && self.image_available.len() > MAX_FRAMES_IN_FLIGHT)
+                .filter(|worker| {
+                    worker.preacquire_enabled() && self.image_available.len() > MAX_FRAMES_IN_FLIGHT
+                })
                 .map(|_| self.image_available[self.acquire_slot]),
         };
         if let Some(worker) = &mut self.submission {
             worker.submit(submission);
         } else {
             self.presentation_needs_recreate |= submission
-                .execute(&self.device, &self.swapchain_loader, self.graphics_queue, |_| {})
+                .execute(
+                    &self.device,
+                    &self.swapchain_loader,
+                    self.graphics_queue,
+                    |_| {},
+                )
                 .expect("Failed to submit or present the frame");
         }
         self.presentation_needs_recreate |= self.swapchain_suboptimal;

@@ -9,8 +9,6 @@ use super::{
     find_memory_type_index, VulkanContext, DEPTH_FORMAT, IMAGE_BINDING_BASE, UNIFORM_BINDING,
 };
 
-
-
 pub struct ShaderModule {
     pub vertex: vk::ShaderModule,
     pub fragment: vk::ShaderModule,
@@ -341,25 +339,22 @@ impl VulkanContext {
         }) {
             return existing.pipeline;
         }
-        let inputs = module.inputs.clone();
         let shader = module.shader;
         let created = self.create_graphics_pipeline(
             shader,
-            &inputs,
+            &module.inputs,
             &params,
             samples,
             color_format,
             depth_format,
         );
-        self.pipelines[pipeline.0]
-            .variants
-            .push(PipelineVariant {
-                color_format,
-                samples,
-                depth_format,
-                params,
-                pipeline: created,
-            });
+        self.pipelines[pipeline.0].variants.push(PipelineVariant {
+            color_format,
+            samples,
+            depth_format,
+            params,
+            pipeline: created,
+        });
         created
     }
 
@@ -446,7 +441,11 @@ impl VulkanContext {
                     vk_stencil_face(stencil.front),
                     vk_stencil_face(stencil.back),
                 ),
-                None => (0, vk::StencilOpState::default(), vk::StencilOpState::default()),
+                None => (
+                    0,
+                    vk::StencilOpState::default(),
+                    vk::StencilOpState::default(),
+                ),
             };
             let depth_stencil_state = vk::PipelineDepthStencilStateCreateInfo {
                 depth_test_enable: (depth_format.is_some() && params.depth_write) as u32,
@@ -504,8 +503,8 @@ impl VulkanContext {
                 .blend_constants([0.0; 4]);
 
             let dynamic_states = [vk::DynamicState::VIEWPORT, vk::DynamicState::SCISSOR];
-            let dynamic_state = vk::PipelineDynamicStateCreateInfo::builder()
-                .dynamic_states(&dynamic_states);
+            let dynamic_state =
+                vk::PipelineDynamicStateCreateInfo::builder().dynamic_states(&dynamic_states);
 
             let multisample_state = vk::PipelineMultisampleStateCreateInfo {
                 rasterization_samples: vk::SampleCountFlags::from_raw(samples),
@@ -516,8 +515,8 @@ impl VulkanContext {
             // here instead of being tied to one `VkRenderPass`, so it has to be
             // told the format of the target it is about to draw into.
             let color_formats = [color_format];
-            let mut rendering = vk::PipelineRenderingCreateInfo::builder()
-                .color_attachment_formats(&color_formats);
+            let mut rendering =
+                vk::PipelineRenderingCreateInfo::builder().color_attachment_formats(&color_formats);
             if let Some(depth_format) = depth_format {
                 rendering = rendering.depth_attachment_format(depth_format);
             }
@@ -539,13 +538,11 @@ impl VulkanContext {
                 .subpass(0);
 
             self.device
-                .create_graphics_pipelines(
-                    vk::PipelineCache::null(),
-                    &[create_info.build()],
-                    None,
-                )
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[create_info.build()], None)
                 .map(|pipelines| pipelines[0])
-                .unwrap_or_else(|(_, err)| panic!("Failed to create the graphics pipeline: {:?}", err))
+                .unwrap_or_else(|(_, err)| {
+                    panic!("Failed to create the graphics pipeline: {:?}", err)
+                })
         }
     }
 
@@ -623,7 +620,12 @@ impl VulkanContext {
         }
         let mapped = self
             .device
-            .map_memory(memory, offset, size as vk::DeviceSize, vk::MemoryMapFlags::empty())
+            .map_memory(
+                memory,
+                offset,
+                size as vk::DeviceSize,
+                vk::MemoryMapFlags::empty(),
+            )
             .expect("Failed to map buffer memory");
         ptr::copy_nonoverlapping(data, mapped as *mut u8, size);
         self.device.unmap_memory(memory);
@@ -641,15 +643,18 @@ impl VulkanContext {
         module.current_offset = offset;
     }
 
-    pub(crate) fn append_stream(&mut self, data: *const u8, size: usize) -> (vk::Buffer, vk::DeviceSize) {
+    pub(crate) fn append_stream(
+        &mut self,
+        data: *const u8,
+        size: usize,
+    ) -> (vk::Buffer, vk::DeviceSize) {
         if size == 0 {
             return (self.stream_arenas[self.current_frame].buffer, 0);
         }
         unsafe {
             let slot = self.current_frame;
             let alignment = 16;
-            let offset =
-                (self.stream_arenas[slot].offset + alignment - 1) & !(alignment - 1);
+            let offset = (self.stream_arenas[slot].offset + alignment - 1) & !(alignment - 1);
             if offset + size as vk::DeviceSize > self.stream_arenas[slot].capacity {
                 self.grow_stream_arena(slot, offset + size as vk::DeviceSize);
             }
@@ -738,7 +743,8 @@ impl VulkanContext {
                 mip_levels,
                 vk::SampleCountFlags::TYPE_1,
             );
-            let view = self.create_image_view(image, format, depth, mip_levels, params.format, false);
+            let view =
+                self.create_image_view(image, format, depth, mip_levels, params.format, false);
             let sample_view = if opaque {
                 Some(self.create_image_view(image, format, false, mip_levels, params.format, true))
             } else {
@@ -1061,7 +1067,12 @@ impl VulkanContext {
             );
             let mapped = self
                 .device
-                .map_memory(memory, 0, size as vk::DeviceSize, vk::MemoryMapFlags::empty())
+                .map_memory(
+                    memory,
+                    0,
+                    size as vk::DeviceSize,
+                    vk::MemoryMapFlags::empty(),
+                )
                 .expect("Failed to map the readback buffer") as *mut u8;
             self.readback_buffer = buffer;
             self.readback_memory = memory;
@@ -1114,11 +1125,7 @@ impl VulkanContext {
                     base_array_layer: 0,
                     layer_count: 1,
                 },
-                image_offset: vk::Offset3D {
-                    x: 0,
-                    y: 0,
-                    z: 0,
-                },
+                image_offset: vk::Offset3D { x: 0, y: 0, z: 0 },
                 image_extent: vk::Extent3D {
                     width,
                     height,
@@ -1259,7 +1266,12 @@ impl VulkanContext {
             );
             let mapped = self
                 .device
-                .map_memory(staging_memory, 0, bytes.len() as vk::DeviceSize, vk::MemoryMapFlags::empty())
+                .map_memory(
+                    staging_memory,
+                    0,
+                    bytes.len() as vk::DeviceSize,
+                    vk::MemoryMapFlags::empty(),
+                )
                 .expect("Failed to map the staging buffer");
             ptr::copy_nonoverlapping(bytes.as_ptr(), mapped as *mut u8, bytes.len());
             self.device.unmap_memory(staging_memory);
@@ -1406,14 +1418,8 @@ impl VulkanContext {
             let format = vk_texture_format(params.format, TextureAccess::RenderTarget);
             let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT;
             let sample_count = vk_sample_count_flags(samples, self.color_sample_counts);
-            let (image, memory) = self.create_image(
-                params.width,
-                params.height,
-                format,
-                usage,
-                1,
-                sample_count,
-            );
+            let (image, memory) =
+                self.create_image(params.width, params.height, format, usage, 1, sample_count);
             let view = self.create_image_view(image, format, false, 1, params.format, false);
 
             let index = self.textures.len();
@@ -1697,7 +1703,10 @@ pub fn vk_sampler_wrap(wrap: TextureWrap) -> vk::SamplerAddressMode {
 /// Largest colour-attachment sample count the device supports that does not
 /// exceed `samples`. Falls back to `TYPE_1` when nothing above 1 is available,
 /// which is the contract `RenderPass::samples` documents.
-pub fn vk_sample_count_flags(samples: u32, supported: vk::SampleCountFlags) -> vk::SampleCountFlags {
+pub fn vk_sample_count_flags(
+    samples: u32,
+    supported: vk::SampleCountFlags,
+) -> vk::SampleCountFlags {
     let mut chosen = vk::SampleCountFlags::TYPE_1;
     for candidate in [
         vk::SampleCountFlags::TYPE_64,
@@ -1879,8 +1888,8 @@ pub fn create_sampler(
         let base = vk_sampler_filter(filter);
         let (mipmap_mode, max_lod) = match mipmap_filter {
             MipmapFilter::None => (vk::SamplerMipmapMode::NEAREST, 0.0),
-            MipmapFilter::Nearest => (vk::SamplerMipmapMode::NEAREST, f32::from(vk::LOD_CLAMP_NONE)),
-            MipmapFilter::Linear => (vk::SamplerMipmapMode::LINEAR, f32::from(vk::LOD_CLAMP_NONE)),
+            MipmapFilter::Nearest => (vk::SamplerMipmapMode::NEAREST, vk::LOD_CLAMP_NONE),
+            MipmapFilter::Linear => (vk::SamplerMipmapMode::LINEAR, vk::LOD_CLAMP_NONE),
         };
         let create_info = vk::SamplerCreateInfo {
             mag_filter: base,

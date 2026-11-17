@@ -938,8 +938,8 @@ impl Context {
     pub fn new(
         backend: crate::conf::RenderingBackend,
         is_gles2: bool,
-        window: Option<(raw_window_handle::RawDisplayHandle, raw_window_handle::RawWindowHandle)>,
-        window_size: (u32, u32),
+        _window: Option<(raw_window_handle::RawDisplayHandle, raw_window_handle::RawWindowHandle)>,
+        _window_size: (u32, u32),
     ) -> Context {
         match backend {
             crate::conf::RenderingBackend::OpenGL => Context {
@@ -950,12 +950,12 @@ impl Context {
             #[cfg(feature = "vulkan")]
             crate::conf::RenderingBackend::Vulkan => {
                 let (display, handle) =
-                    window.expect("The Vulkan backend requires raw window handles");
+                    _window.expect("The Vulkan backend requires raw window handles");
                 Context {
                     backend: GraphicsBackend::Vulkan(vulkan::VulkanContext::new(
                         display,
                         handle,
-                        window_size,
+                        _window_size,
                     )),
                     features: Features {
                         instancing: true,

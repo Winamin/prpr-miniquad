@@ -425,7 +425,8 @@ impl RecordingWorker {
         batches: &[RecordedBatch],
     ) {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::record_job"));
+        let _span =
+            crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::record_job"));
         let batch = &batches[job.batch];
         let draws = &batch.draws[job.draws.clone()];
         let command =
@@ -610,7 +611,9 @@ impl CommandRecorder {
 
     pub fn execute(&mut self, device: &Device, primary: vk::CommandBuffer, slot: usize) {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::record_execute"));
+        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!(
+            "Vulkan::record_execute"
+        ));
         #[cfg(feature = "tracy")]
         {
             let connected = tracy_client::Client::is_connected();
@@ -618,7 +621,9 @@ impl CommandRecorder {
                 // On-demand capture may connect after worker startup. Register
                 // every worker once, including workers with no recording jobs.
                 if let Some(pool) = &self.pool {
-                    pool.broadcast(|context| crate::tracy::register_thread(&format!("vulkan-record-{}", context.index())));
+                    pool.broadcast(|context| {
+                        crate::tracy::register_thread(&format!("vulkan-record-{}", context.index()))
+                    });
                 }
                 self.tracy_registered = true;
             } else if !connected {

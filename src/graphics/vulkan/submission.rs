@@ -62,7 +62,9 @@ impl FrameSubmission {
         prepared: impl FnOnce(AcquireResult),
     ) -> PresentResult {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::submit_and_present"));
+        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!(
+            "Vulkan::submit_and_present"
+        ));
         let command_buffers = [self.command_buffer];
         let wait_semaphores = [self.wait.unwrap_or_default()];
         let wait_stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
@@ -82,7 +84,9 @@ impl FrameSubmission {
         unsafe {
             {
                 #[cfg(feature = "tracy")]
-                let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::queue_submit"));
+                let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!(
+                    "Vulkan::queue_submit"
+                ));
                 if let Err(error) = device.queue_submit(queue, &[submit.build()], self.fence) {
                     if self.next_acquire.is_some() {
                         prepared(Err(error));
@@ -93,8 +97,15 @@ impl FrameSubmission {
             if let Some(semaphore) = self.next_acquire {
                 let result = {
                     #[cfg(feature = "tracy")]
-                    let _span = crate::tracy::span(crate::tracy::span_location!("Vulkan::preacquire_next_image (wall time)"));
-                    match swapchain.acquire_next_image(self.swapchain, 0, semaphore, vk::Fence::null()) {
+                    let _span = crate::tracy::span(crate::tracy::span_location!(
+                        "Vulkan::preacquire_next_image (wall time)"
+                    ));
+                    match swapchain.acquire_next_image(
+                        self.swapchain,
+                        0,
+                        semaphore,
+                        vk::Fence::null(),
+                    ) {
                         Ok((image_index, suboptimal)) => Ok(Some(PreparedImage {
                             swapchain: self.swapchain,
                             image_index,
@@ -110,7 +121,9 @@ impl FrameSubmission {
                 prepared(result);
             }
             #[cfg(feature = "tracy")]
-            let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::queue_present"));
+            let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!(
+                "Vulkan::queue_present"
+            ));
             match swapchain.queue_present(queue, &present) {
                 Ok(suboptimal) => Ok(suboptimal),
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR | vk::Result::SUBOPTIMAL_KHR) => Ok(true),
@@ -158,7 +171,9 @@ impl SubmissionWorker {
                 loop {
                     let received = {
                         #[cfg(feature = "tracy")]
-                        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::submit_wait_request (wall time)"));
+                        let _span = crate::tracy::span_with_callstack(
+                            crate::tracy::span_location!("Vulkan::submit_wait_request (wall time)"),
+                        );
                         receiver.recv()
                     };
                     let Ok(frame) = received else { break };
@@ -189,7 +204,9 @@ impl SubmissionWorker {
 
     pub fn submit(&mut self, frame: FrameSubmission) {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::submit_enqueue"));
+        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!(
+            "Vulkan::submit_enqueue"
+        ));
         let slot = frame.slot;
         assert!(
             !self.pending[slot],
@@ -272,7 +289,9 @@ impl SubmissionWorker {
     /// resources or resetting commands that may still be in flight.
     pub fn drain(&mut self) -> PresentResult {
         #[cfg(feature = "tracy")]
-        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!("Vulkan::submit_drain (wall time)"));
+        let _span = crate::tracy::span_with_callstack(crate::tracy::span_location!(
+            "Vulkan::submit_drain (wall time)"
+        ));
         let mut recreate = false;
         for slot in 0..MAX_FRAMES_IN_FLIGHT {
             recreate |= self.wait_slot(slot)?;

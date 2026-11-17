@@ -17,12 +17,12 @@ use crate::graphics::*;
 mod frame;
 mod shader;
 pub use shader::{compile_glsl, translate_glsl};
-mod resource;
 mod recording;
+mod resource;
 mod submission;
 
-pub use resource::*;
 pub use recording::CommandRecordingStats;
+pub use resource::*;
 
 pub const MAX_FRAMES_IN_FLIGHT: usize = 2;
 
@@ -132,10 +132,10 @@ pub struct VulkanContext {
     presentation_needs_recreate: bool,
 
     /// `image_available` is handed out round-robin because
-/// `acquire_next_image` has to name the wait semaphore before the image index
-/// is known; `render_finished` is indexed by the acquired image so a semaphore
-/// is never reused while the swapchain may still be presenting with it.
-pub image_available: Vec<vk::Semaphore>,
+    /// `acquire_next_image` has to name the wait semaphore before the image index
+    /// is known; `render_finished` is indexed by the acquired image so a semaphore
+    /// is never reused while the swapchain may still be presenting with it.
+    pub image_available: Vec<vk::Semaphore>,
     pub render_finished: Vec<vk::Semaphore>,
     pub retired_semaphores: Vec<vk::Semaphore>,
     pub in_flight: Vec<vk::Fence>,
@@ -243,7 +243,9 @@ unsafe extern "system" fn debug_callback(
 ) -> vk::Bool32 {
     let callback_data = *p_callback_data;
     let message: &str = if !callback_data.p_message.is_null() {
-        CStr::from_ptr(callback_data.p_message).to_str().unwrap_or("")
+        CStr::from_ptr(callback_data.p_message)
+            .to_str()
+            .unwrap_or("")
     } else {
         ""
     };
@@ -292,8 +294,9 @@ impl VulkanContext {
                 Vec::new()
             };
 
-            let mut extension_names =
-                ash_window::enumerate_required_extensions(display).unwrap().to_vec();
+            let mut extension_names = ash_window::enumerate_required_extensions(display)
+                .unwrap()
+                .to_vec();
             if validation {
                 extension_names.push(DebugUtils::name().as_ptr());
             }
@@ -358,14 +361,15 @@ impl VulkanContext {
                         .iter()
                         .enumerate()
                         .find_map(|(index, info)| {
-                            let graphics_and_surface = info.queue_flags.contains(vk::QueueFlags::GRAPHICS)
-                                && surface_loader
-                                    .get_physical_device_surface_support(
-                                        *device,
-                                        index as u32,
-                                        surface,
-                                    )
-                                    .unwrap();
+                            let graphics_and_surface =
+                                info.queue_flags.contains(vk::QueueFlags::GRAPHICS)
+                                    && surface_loader
+                                        .get_physical_device_surface_support(
+                                            *device,
+                                            index as u32,
+                                            surface,
+                                        )
+                                        .unwrap();
                             if graphics_and_surface {
                                 Some((*device, index as u32))
                             } else {
@@ -483,7 +487,8 @@ impl VulkanContext {
                 .expect("Failed to create the readback fence");
 
             let recorder = recording::CommandRecorder::new(&device, queue_family_index);
-            let submission = submission::SubmissionWorker::new(&device, &swapchain_loader, graphics_queue);
+            let submission =
+                submission::SubmissionWorker::new(&device, &swapchain_loader, graphics_queue);
             let mut context = VulkanContext {
                 entry,
                 instance,
@@ -659,7 +664,8 @@ impl VulkanContext {
                 self.device.destroy_shader_module(shader.fragment, None);
                 self.device
                     .destroy_descriptor_set_layout(shader.descriptor_set_layout, None);
-                self.device.destroy_pipeline_layout(shader.pipeline_layout, None);
+                self.device
+                    .destroy_pipeline_layout(shader.pipeline_layout, None);
             }
             for arena in self.uniform_arenas.drain(..) {
                 self.device.destroy_buffer(arena.buffer, None);
@@ -720,9 +726,11 @@ impl VulkanContext {
             for view in self.swapchain_image_views.drain(..) {
                 self.device.destroy_image_view(view, None);
             }
-            self.swapchain_loader.destroy_swapchain(self.swapchain, None);
+            self.swapchain_loader
+                .destroy_swapchain(self.swapchain, None);
             if let Some(messenger) = self.debug_messenger {
-                self.debug_utils_loader.destroy_debug_utils_messenger(messenger, None);
+                self.debug_utils_loader
+                    .destroy_debug_utils_messenger(messenger, None);
             }
             self.device.destroy_device(None);
             self.surface_loader.destroy_surface(self.surface, None);
@@ -750,8 +758,10 @@ impl VulkanContext {
             for view in self.swapchain_image_views.drain(..) {
                 self.device.destroy_image_view(view, None);
             }
-            self.retired_semaphores.extend(self.image_available.drain(..));
-            self.retired_semaphores.extend(self.render_finished.drain(..));
+            self.retired_semaphores
+                .extend(self.image_available.drain(..));
+            self.retired_semaphores
+                .extend(self.render_finished.drain(..));
             if self.default_depth.texture != 0 {
                 let depth = self.default_depth.texture as usize;
                 self.default_depth = Texture::empty();
@@ -882,7 +892,9 @@ impl VulkanContext {
                             layer_count: 1,
                         })
                         .image(image);
-                    self.device.create_image_view(&create_view_info, None).unwrap()
+                    self.device
+                        .create_image_view(&create_view_info, None)
+                        .unwrap()
                 })
                 .collect();
 
@@ -894,7 +906,9 @@ impl VulkanContext {
                         .command_buffer_count(1)
                         .command_pool(self.command_pool)
                         .level(vk::CommandBufferLevel::PRIMARY);
-                    self.device.allocate_command_buffers(&allocate_info).unwrap()[0]
+                    self.device
+                        .allocate_command_buffers(&allocate_info)
+                        .unwrap()[0]
                 })
                 .collect();
 
@@ -1152,7 +1166,9 @@ impl VulkanContext {
         self.drain_submissions();
         self.flush_recording();
         unsafe {
-            self.device.queue_wait_idle(self.graphics_queue).expect("Failed to wait for GPU resources");
+            self.device
+                .queue_wait_idle(self.graphics_queue)
+                .expect("Failed to wait for GPU resources");
         }
         self.release_frame_resources();
     }
@@ -1166,7 +1182,8 @@ impl VulkanContext {
     /// caller's responsibility.
     pub(crate) fn drain_submissions(&mut self) {
         if let Some(worker) = &mut self.submission {
-            self.presentation_needs_recreate |= worker.drain()
+            self.presentation_needs_recreate |= worker
+                .drain()
                 .expect("Failed to submit or present the frame");
         }
     }
@@ -1227,7 +1244,6 @@ pub(crate) fn create_descriptor_pool(device: &Device) -> vk::DescriptorPool {
     }
 }
 
-
 /// Index of a memory type satisfying `type_bits` and `properties`.
 pub(crate) fn find_memory_type_index(
     properties: vk::PhysicalDeviceMemoryProperties,
@@ -1236,7 +1252,9 @@ pub(crate) fn find_memory_type_index(
 ) -> Option<u32> {
     for index in 0..properties.memory_type_count {
         if type_bits & (1 << index) != 0
-            && properties.memory_types[index as usize].property_flags.contains(required)
+            && properties.memory_types[index as usize]
+                .property_flags
+                .contains(required)
         {
             return Some(index);
         }
