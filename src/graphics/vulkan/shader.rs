@@ -7,7 +7,7 @@ use glsl_lang::{
 };
 use glslang_sys as sys;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{CStr, CString},
     ptr::NonNull,
     sync::OnceLock,
@@ -224,8 +224,31 @@ struct Upgrade {
     color: bool,
     data: bool,
     instances: HashMap<String, Vec<String>>,
+    sampler_aliases: HashMap<String, String>,
 }
 impl VisitorMut for Upgrade {
+    fn visit_single_declaration(&mut self, declaration: &mut SingleDeclaration) -> Visit {
+        if let Some(name) = &mut declaration.name {
+            if let Some(alias) = self.sampler_aliases.get(name.as_str()) {
+                *name = IdentifierData::from(alias.as_str()).into();
+            }
+        }
+        Visit::Children
+    }
+    fn visit_single_declaration_no_type(&mut self, declaration: &mut SingleDeclarationNoType) -> Visit {
+        let name = &mut declaration.ident.ident;
+        if let Some(alias) = self.sampler_aliases.get(name.as_str()) {
+            *name = IdentifierData::from(alias.as_str()).into();
+        }
+        Visit::Children
+    }
+    fn visit_function_parameter_declarator(&mut self, parameter: &mut FunctionParameterDeclarator) -> Visit {
+        let name = &mut parameter.ident.ident;
+        if let Some(alias) = self.sampler_aliases.get(name.as_str()) {
+            *name = IdentifierData::from(alias.as_str()).into();
+        }
+        Visit::Children
+    }
     fn visit_storage_qualifier(&mut self, q: &mut StorageQualifier) -> Visit {
         match q.content {
             StorageQualifierData::Attribute => q.content = StorageQualifierData::In,
@@ -253,6 +276,9 @@ impl VisitorMut for Upgrade {
             }
         }
         if let ExprData::Variable(id) = &mut expr.content {
+            if let Some(alias) = self.sampler_aliases.get(id.as_str()) {
+                *id = IdentifierData::from(alias.as_str()).into();
+            }
             let replacement = match id.as_str() {
                 "gl_FragColor" => {
                     self.color = true;
@@ -271,7 +297,7 @@ impl VisitorMut for Upgrade {
                 *id = IdentifierData::from(name).into();
             }
         }
-        if let ExprData::FunCall(fun, _) = &mut expr.content {
+        if let ExprData::FunCall(fun, args) = &mut expr.content {
             if let Some(id) = fun.as_ident_mut() {
                 let replacement = match id.as_str() {
                     "texture1D" | "texture2D" | "texture3D" | "textureCube" => Some("texture"),
@@ -287,6 +313,15 @@ impl VisitorMut for Upgrade {
                 };
                 if let Some(name) = replacement {
                     *id = IdentifierData::from(name).into();
+                }
+                if self.sampler_aliases.contains_key(id.as_str()) {
+                    // Function identifiers are themselves Variable expressions.
+                    // Visit arguments while keeping the upgraded built-in name
+                    // separate from the sampler with that legacy identifier.
+                    for arg in args {
+                        arg.visit_mut(self);
+                    }
+                    return Visit::Parent;
                 }
             }
         }
@@ -312,6 +347,7 @@ fn upgrade(
     mut unit: TranslationUnit,
     kind: ShaderType,
     meta: &ShaderMeta,
+    sampler_aliases: &HashMap<String, String>,
 ) -> Result<TranslationUnit, ShaderError> {
     split_declarations(&mut unit);
     let mut visitor = Upgrade {
@@ -319,6 +355,7 @@ fn upgrade(
         color: false,
         data: false,
         instances: HashMap::new(),
+        sampler_aliases: sampler_aliases.clone(),
     };
     let mut items = Vec::new();
     for mut item in unit.0 {
@@ -446,6 +483,40 @@ fn upgrade(
     Ok(unit)
 }
 
+fn sampler_aliases(vertex: &mut TranslationUnit, fragment: &mut TranslationUnit, meta: &ShaderMeta) -> HashMap<String, String> {
+    struct Identifiers(HashSet<String>);
+    impl VisitorMut for Identifiers {
+        fn visit_identifier(&mut self, name: &mut Identifier) -> Visit {
+            self.0.insert(name.as_str().to_owned());
+            Visit::Children
+        }
+    }
+    let mut identifiers = Identifiers(HashSet::new());
+    vertex.visit_mut(&mut identifiers);
+    fragment.visit_mut(&mut identifiers);
+    identifiers.0.extend(meta.images.iter().cloned());
+    identifiers.0.extend(meta.uniforms.uniforms.iter().map(|uniform| uniform.name.clone()));
+    let mut aliases = HashMap::new();
+    for (slot, name) in meta.images.iter().enumerate() {
+        // ESSL permits a sampler named `texture`. After upgrading texture2D
+        // to texture(), that variable would hide the modern built-in function.
+        // Keep the public image name and descriptor slot; only GLSL identifiers
+        // change. Choose one collision-free alias shared by both shader stages.
+        if !["texture", "textureProj", "textureLod", "textureProjLod", "textureGrad", "textureProjGrad"].contains(&name.as_str()) {
+            continue;
+        }
+        let base = format!("_mq_sampler_{}", super::IMAGE_BINDING_BASE + slot as u32);
+        let mut alias = base.clone();
+        let mut suffix = 0;
+        while !identifiers.0.insert(alias.clone()) {
+            suffix += 1;
+            alias = format!("{base}_{suffix}");
+        }
+        aliases.insert(name.clone(), alias);
+    }
+    aliases
+}
+
 fn location_width(head: &SingleDeclaration) -> u32 {
     use TypeSpecifierNonArrayData::*;
     let columns = match head.ty.ty.ty.content {
@@ -531,6 +602,54 @@ fn interface_locations(vertex: &mut TranslationUnit, fragment: &mut TranslationU
     }
 }
 
+fn remap_vertex_depth(unit: &mut TranslationUnit) -> Result<(), ShaderError> {
+    struct Identifiers(HashSet<String>);
+    impl VisitorMut for Identifiers {
+        fn visit_identifier(&mut self, name: &mut Identifier) -> Visit {
+            self.0.insert(name.as_str().to_owned());
+            Visit::Children
+        }
+    }
+    let mut identifiers = Identifiers(HashSet::new());
+    unit.visit_mut(&mut identifiers);
+    let mut entry = "_mq_vertex_main".to_owned();
+    let mut suffix = 0;
+    while identifiers.0.contains(&entry) {
+        suffix += 1;
+        entry = format!("_mq_vertex_main_{suffix}");
+    }
+    let mut definitions = 0;
+    for item in &mut unit.0 {
+        let prototype = match &mut item.content {
+            ExternalDeclarationData::FunctionDefinition(function) => {
+                if function.prototype.name.as_str() == "main" {
+                    definitions += 1;
+                }
+                Some(&mut function.prototype)
+            }
+            ExternalDeclarationData::Declaration(declaration) => match &mut declaration.content {
+                DeclarationData::FunctionPrototype(prototype) => Some(prototype),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(prototype) = prototype.filter(|prototype| prototype.name.as_str() == "main") {
+            prototype.name = IdentifierData::from(entry.as_str()).into();
+        }
+    }
+    if definitions != 1 {
+        return Err(error(ShaderType::Vertex, "Vertex shader must define exactly one main function"));
+    }
+    // All Shader::new GLSL versions use OpenGL's -w..w clip depth. Vulkan
+    // clips to 0..w, so translate only the final GPU position. A wrapper also
+    // covers early returns while preserving the source's varying calculations.
+    let wrapper = TranslationUnit::parse(&format!(
+        "void main() {{ {entry}(); gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5; }}"
+    )).map_err(|error_value| error(ShaderType::Vertex, error_value))?;
+    unit.0.extend(wrapper.0);
+    Ok(())
+}
+
 /// Translate a vertex/fragment pair from GLSL 1.10–4.60 or ESSL 1.00–3.20.
 /// The rendering API still defines the available resources through ShaderMeta.
 pub fn translate_glsl(
@@ -538,13 +657,18 @@ pub fn translate_glsl(
     fragment: &str,
     meta: &ShaderMeta,
 ) -> Result<(String, String), ShaderError> {
-    let mut v = upgrade(parse(vertex, ShaderType::Vertex)?, ShaderType::Vertex, meta)?;
+    let mut vertex = parse(vertex, ShaderType::Vertex)?;
+    let mut fragment = parse(fragment, ShaderType::Fragment)?;
+    let aliases = sampler_aliases(&mut vertex, &mut fragment, meta);
+    let mut v = upgrade(vertex, ShaderType::Vertex, meta, &aliases)?;
     let mut f = upgrade(
-        parse(fragment, ShaderType::Fragment)?,
+        fragment,
         ShaderType::Fragment,
         meta,
+        &aliases,
     )?;
     interface_locations(&mut v, &mut f);
+    remap_vertex_depth(&mut v)?;
     let emit = |unit: &TranslationUnit| {
         let mut source = String::from("#version 460 core\n");
         glsl::show_translation_unit(&mut source, unit, Default::default()).unwrap();
