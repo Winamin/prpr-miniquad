@@ -300,6 +300,7 @@ impl VulkanContext {
         self.pass_open = false;
         self.cmd_dirty = false;
         self.frame_submitted = false;
+        self.offscreen_copy_signal = None;
     }
 
     /// Start recording one offscreen frame.  The returned slot is the index in
@@ -333,6 +334,12 @@ impl VulkanContext {
         self.frame_active = true;
         self.cmd_dirty = false;
         self.frame_submitted = false;
+        self.offscreen_copy_signal = None;
+        self.cur_pipeline = None;
+        self.cur_index_buffer = None;
+        self.cur_vertex_buffers.clear();
+        self.cur_target = None;
+        self.pending.clear();
         slot
     }
 
@@ -353,188 +360,37 @@ impl VulkanContext {
         width: u32,
         height: u32,
     ) {
-        assert!(
-            self.offscreen && self.frame_active,
-            "record_nv12_copy_to_staging() requires an active offscreen frame"
-        );
-        // Transfer commands cannot be recorded inside a dynamic rendering
-        // instance.
-        self.close_pass();
-        let command_buffer = self.command_buffers[self.acquired_image.unwrap()];
-        self.flush_draw_commands();
+        let command_buffer = self.offscreen_transfer_buffer("record_nv12_copy_to_staging");
+        let nv12 = vk::Image::from_raw(nv12_image_raw);
+        let staging = vk::Buffer::from_raw(staging_buffer_raw);
+        let (y, y_layout, uv, uv_layout) =
+            self.record_yuv_to_nv12(command_buffer, y_index, uv_index, nv12, width, height);
         unsafe {
-            let nv12 = vk::Image::from_raw(nv12_image_raw);
-            let staging = vk::Buffer::from_raw(staging_buffer_raw);
-            let y = self.textures[y_index].image;
-            let uv = self.textures[uv_index].image;
-            let y_layout = self.textures[y_index].layout;
-            let uv_layout = self.textures[uv_index].layout;
-            let color = vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            };
-            let to_transfer_src = |image, layout| {
-                vk::ImageMemoryBarrier::builder()
-                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-                    .old_layout(layout)
-                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(color)
-                    .build()
-            };
-            let back_to_attachment = |image, layout| {
-                vk::ImageMemoryBarrier::builder()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_READ)
-                    .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                    .new_layout(layout)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(color)
-                    .build()
-            };
-            let nv12_barrier = |old, new, src, dst| {
-                vk::ImageMemoryBarrier::builder()
-                    .src_access_mask(src)
-                    .dst_access_mask(dst)
-                    .old_layout(old)
-                    .new_layout(new)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(nv12)
-                    .subresource_range(color)
-                    .build()
-            };
-
-            self.device.cmd_pipeline_barrier(
-                command_buffer,
-                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[
-                    to_transfer_src(y, y_layout),
-                    to_transfer_src(uv, uv_layout),
-                    nv12_barrier(
-                        vk::ImageLayout::GENERAL,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
-                        vk::AccessFlags::TRANSFER_WRITE,
-                    ),
-                ],
-            );
-
-            let y_copy = vk::ImageCopy::builder()
-                .src_subresource(vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .dst_subresource(vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::PLANE_0,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .extent(vk::Extent3D {
-                    width,
-                    height,
-                    depth: 1,
-                })
-                .build();
-            self.device.cmd_copy_image(
-                command_buffer,
-                y,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                nv12,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[y_copy],
-            );
-            let uv_copy = vk::ImageCopy::builder()
-                .src_subresource(vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .dst_subresource(vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::PLANE_1,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .extent(vk::Extent3D {
-                    width: width / 2,
-                    height: height / 2,
-                    depth: 1,
-                })
-                .build();
-            self.device.cmd_copy_image(
-                command_buffer,
-                uv,
-                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                nv12,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[uv_copy],
-            );
-
-            self.device.cmd_pipeline_barrier(
+            self.record_pipeline_barrier(
                 command_buffer,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[nv12_barrier(
+                &[Self::color_image_barrier(
+                    nv12,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                     vk::AccessFlags::TRANSFER_WRITE,
                     vk::AccessFlags::TRANSFER_READ,
                 )],
             );
-
             let nv12_regions = [
-                vk::BufferImageCopy::builder()
-                    .buffer_offset(0)
-                    .buffer_row_length(0)
-                    .buffer_image_height(0)
-                    .image_subresource(vk::ImageSubresourceLayers {
-                        aspect_mask: vk::ImageAspectFlags::PLANE_0,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    })
-                    .image_extent(vk::Extent3D {
-                        width,
-                        height,
-                        depth: 1,
-                    })
-                    .build(),
-                vk::BufferImageCopy::builder()
-                    .buffer_offset(width as u64 * height as u64)
-                    .buffer_row_length(0)
-                    .buffer_image_height(0)
-                    .image_subresource(vk::ImageSubresourceLayers {
-                        aspect_mask: vk::ImageAspectFlags::PLANE_1,
-                        mip_level: 0,
-                        base_array_layer: 0,
-                        layer_count: 1,
-                    })
-                    .image_extent(vk::Extent3D {
-                        width: width / 2,
-                        height: height / 2,
-                        depth: 1,
-                    })
-                    .build(),
+                Self::buffer_image_copy(
+                    0,
+                    vk::ImageAspectFlags::PLANE_0,
+                    width,
+                    height,
+                ),
+                Self::buffer_image_copy(
+                    width as u64 * height as u64,
+                    vk::ImageAspectFlags::PLANE_1,
+                    width / 2,
+                    height / 2,
+                ),
             ];
             self.device.cmd_copy_image_to_buffer(
                 command_buffer,
@@ -543,26 +399,65 @@ impl VulkanContext {
                 staging,
                 &nv12_regions,
             );
-
-            self.device.cmd_pipeline_barrier(
+            self.record_pipeline_barrier(
                 command_buffer,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::ALL_COMMANDS,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
                 &[
-                    nv12_barrier(
+                    Self::color_image_barrier(
+                        nv12,
                         vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                         vk::ImageLayout::GENERAL,
                         vk::AccessFlags::TRANSFER_READ,
                         vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
                     ),
-                    back_to_attachment(y, y_layout),
-                    back_to_attachment(uv, uv_layout),
+                    Self::yuv_back_from_transfer_src(y, y_layout),
+                    Self::yuv_back_from_transfer_src(uv, uv_layout),
                 ],
             );
         }
+    }
+
+    /// Copy the Y/UV render targets into an app-owned NV12 source image and
+    /// attach `signal_semaphore_raw` to the frame submission that carries the
+    /// copy.  The video queue waits on that semaphore before encoding.
+    pub fn record_yuv_copy_to_image(
+        &mut self,
+        y_index: usize,
+        uv_index: usize,
+        nv12_image_raw: u64,
+        signal_semaphore_raw: u64,
+        width: u32,
+        height: u32,
+    ) {
+        assert!(
+            width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0,
+            "NV12 dimensions must be positive and even"
+        );
+        let command_buffer = self.offscreen_transfer_buffer("record_yuv_copy_to_image");
+        let nv12 = vk::Image::from_raw(nv12_image_raw);
+        let (y, y_layout, uv, uv_layout) =
+            self.record_yuv_to_nv12(command_buffer, y_index, uv_index, nv12, width, height);
+        unsafe {
+            self.record_pipeline_barrier(
+                command_buffer,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+                &[
+                    Self::color_image_barrier(
+                        nv12,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::ImageLayout::GENERAL,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
+                    ),
+                    Self::yuv_back_from_transfer_src(y, y_layout),
+                    Self::yuv_back_from_transfer_src(uv, uv_layout),
+                ],
+            );
+        }
+        self.offscreen_copy_signal = (signal_semaphore_raw != 0)
+            .then(|| vk::Semaphore::from_raw(signal_semaphore_raw));
     }
 
     /// Copy the Y/UV render targets straight into an NV12 staging buffer.
@@ -579,117 +474,260 @@ impl VulkanContext {
         width: u32,
         height: u32,
     ) {
-        assert!(
-            self.offscreen && self.frame_active,
-            "record_yuv_copy_to_staging() requires an active offscreen frame"
-        );
-        self.close_pass();
-        let command_buffer = self.command_buffers[self.acquired_image.unwrap()];
-        self.flush_draw_commands();
+        let command_buffer = self.offscreen_transfer_buffer("record_yuv_copy_to_staging");
+        let staging = vk::Buffer::from_raw(staging_buffer_raw);
+        let y = self.textures[y_index].image;
+        let uv = self.textures[uv_index].image;
+        let y_layout = self.textures[y_index].layout;
+        let uv_layout = self.textures[uv_index].layout;
         unsafe {
-            let staging = vk::Buffer::from_raw(staging_buffer_raw);
-            let y = self.textures[y_index].image;
-            let uv = self.textures[uv_index].image;
-            let y_layout = self.textures[y_index].layout;
-            let uv_layout = self.textures[uv_index].layout;
-            let color = vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: 1,
-            };
-            let to_transfer_src = |image, layout| {
-                vk::ImageMemoryBarrier::builder()
-                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                    .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
-                    .old_layout(layout)
-                    .new_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(color)
-                    .build()
-            };
-            let back_to_attachment = |image, layout| {
-                vk::ImageMemoryBarrier::builder()
-                    .src_access_mask(vk::AccessFlags::TRANSFER_READ)
-                    .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE)
-                    .old_layout(vk::ImageLayout::TRANSFER_SRC_OPTIMAL)
-                    .new_layout(layout)
-                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                    .image(image)
-                    .subresource_range(color)
-                    .build()
-            };
-            self.device.cmd_pipeline_barrier(
+            self.record_pipeline_barrier(
                 command_buffer,
                 vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                 vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[to_transfer_src(y, y_layout), to_transfer_src(uv, uv_layout)],
+                &[
+                    Self::yuv_to_transfer_src(y, y_layout),
+                    Self::yuv_to_transfer_src(uv, uv_layout),
+                ],
             );
-            let y_region = vk::BufferImageCopy::builder()
-                .buffer_offset(0)
-                .buffer_row_length(0)
-                .buffer_image_height(0)
-                .image_subresource(vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .image_extent(vk::Extent3D {
-                    width,
-                    height,
-                    depth: 1,
-                })
-                .build();
-            let uv_region = vk::BufferImageCopy::builder()
-                .buffer_offset(width as u64 * height as u64)
-                .buffer_row_length(0)
-                .buffer_image_height(0)
-                .image_subresource(vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                })
-                .image_extent(vk::Extent3D {
-                    width: width / 2,
-                    height: height / 2,
-                    depth: 1,
-                })
-                .build();
             self.device.cmd_copy_image_to_buffer(
                 command_buffer,
                 y,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 staging,
-                &[y_region],
+                &[Self::buffer_image_copy(
+                    0,
+                    vk::ImageAspectFlags::COLOR,
+                    width,
+                    height,
+                )],
             );
             self.device.cmd_copy_image_to_buffer(
                 command_buffer,
                 uv,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                 staging,
-                &[uv_region],
+                &[Self::buffer_image_copy(
+                    width as u64 * height as u64,
+                    vk::ImageAspectFlags::COLOR,
+                    width / 2,
+                    height / 2,
+                )],
             );
-            self.device.cmd_pipeline_barrier(
+            self.record_pipeline_barrier(
                 command_buffer,
                 vk::PipelineStageFlags::TRANSFER,
                 vk::PipelineStageFlags::ALL_COMMANDS,
+                &[
+                    Self::yuv_back_from_transfer_src(y, y_layout),
+                    Self::yuv_back_from_transfer_src(uv, uv_layout),
+                ],
+            );
+        }
+    }
+
+    /// Close the pass and flush recorded draws so transfer commands can be
+    /// recorded into the active offscreen frame's command buffer.
+    fn offscreen_transfer_buffer(&mut self, operation: &str) -> vk::CommandBuffer {
+        assert!(
+            self.offscreen && self.frame_active,
+            "{operation}() requires an active offscreen frame"
+        );
+        self.close_pass();
+        let command_buffer = self.command_buffers[self.acquired_image.unwrap()];
+        self.flush_draw_commands();
+        command_buffer
+    }
+
+    /// Move the Y/UV planes to transfer source and copy them into the NV12
+    /// image's two planes.  Returns the plane images and layouts for the
+    /// restore barrier the caller records after its remaining transfers.
+    fn record_yuv_to_nv12(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        y_index: usize,
+        uv_index: usize,
+        nv12: vk::Image,
+        width: u32,
+        height: u32,
+    ) -> (vk::Image, vk::ImageLayout, vk::Image, vk::ImageLayout) {
+        let y = self.textures[y_index].image;
+        let uv = self.textures[uv_index].image;
+        let y_layout = self.textures[y_index].layout;
+        let uv_layout = self.textures[uv_index].layout;
+        unsafe {
+            self.record_pipeline_barrier(
+                command_buffer,
+                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                vk::PipelineStageFlags::TRANSFER,
+                &[
+                    Self::yuv_to_transfer_src(y, y_layout),
+                    Self::yuv_to_transfer_src(uv, uv_layout),
+                    Self::color_image_barrier(
+                        nv12,
+                        vk::ImageLayout::GENERAL,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                    ),
+                ],
+            );
+            let y_copy = Self::plane_image_copy(
+                vk::ImageAspectFlags::COLOR,
+                vk::ImageAspectFlags::PLANE_0,
+                width,
+                height,
+            );
+            let uv_copy = Self::plane_image_copy(
+                vk::ImageAspectFlags::COLOR,
+                vk::ImageAspectFlags::PLANE_1,
+                width / 2,
+                height / 2,
+            );
+            self.device.cmd_copy_image(
+                command_buffer,
+                y,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                nv12,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[y_copy],
+            );
+            self.device.cmd_copy_image(
+                command_buffer,
+                uv,
+                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                nv12,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[uv_copy],
+            );
+        }
+        (y, y_layout, uv, uv_layout)
+    }
+
+    unsafe fn record_pipeline_barrier(
+        &self,
+        command_buffer: vk::CommandBuffer,
+        src_stage: vk::PipelineStageFlags,
+        dst_stage: vk::PipelineStageFlags,
+        barriers: &[vk::ImageMemoryBarrier],
+    ) {
+        unsafe {
+            self.device.cmd_pipeline_barrier(
+                command_buffer,
+                src_stage,
+                dst_stage,
                 vk::DependencyFlags::empty(),
                 &[],
                 &[],
-                &[
-                    back_to_attachment(y, y_layout),
-                    back_to_attachment(uv, uv_layout),
-                ],
+                barriers,
             );
+        }
+    }
+
+    fn color_image_barrier(
+        image: vk::Image,
+        old_layout: vk::ImageLayout,
+        new_layout: vk::ImageLayout,
+        src_access: vk::AccessFlags,
+        dst_access: vk::AccessFlags,
+    ) -> vk::ImageMemoryBarrier {
+        vk::ImageMemoryBarrier::builder()
+            .src_access_mask(src_access)
+            .dst_access_mask(dst_access)
+            .old_layout(old_layout)
+            .new_layout(new_layout)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(vk::ImageSubresourceRange {
+                aspect_mask: vk::ImageAspectFlags::COLOR,
+                base_mip_level: 0,
+                level_count: 1,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .build()
+    }
+
+    fn yuv_to_transfer_src(image: vk::Image, layout: vk::ImageLayout) -> vk::ImageMemoryBarrier {
+        Self::color_image_barrier(
+            image,
+            layout,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+            vk::AccessFlags::TRANSFER_READ,
+        )
+    }
+
+    fn yuv_back_from_transfer_src(image: vk::Image, layout: vk::ImageLayout) -> vk::ImageMemoryBarrier {
+        Self::color_image_barrier(
+            image,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            layout,
+            vk::AccessFlags::TRANSFER_READ,
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+        )
+    }
+
+    fn plane_image_copy(
+        src_aspect: vk::ImageAspectFlags,
+        dst_aspect: vk::ImageAspectFlags,
+        width: u32,
+        height: u32,
+    ) -> vk::ImageCopy {
+        vk::ImageCopy::builder()
+            .src_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: src_aspect,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .dst_subresource(vk::ImageSubresourceLayers {
+                aspect_mask: dst_aspect,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            })
+            .build()
+    }
+
+    fn buffer_image_copy(
+        buffer_offset: vk::DeviceSize,
+        aspect_mask: vk::ImageAspectFlags,
+        width: u32,
+        height: u32,
+    ) -> vk::BufferImageCopy {
+        vk::BufferImageCopy::builder()
+            .buffer_offset(buffer_offset)
+            .buffer_row_length(0)
+            .buffer_image_height(0)
+            .image_subresource(vk::ImageSubresourceLayers {
+                aspect_mask,
+                mip_level: 0,
+                base_array_layer: 0,
+                layer_count: 1,
+            })
+            .image_extent(vk::Extent3D {
+                width,
+                height,
+                depth: 1,
+            })
+            .build()
+    }
+
+    /// Flush recorded draws and return the command buffer of the active
+    /// offscreen frame so a texture upload can be recorded into the same
+    /// submission.  Returns `None` outside an offscreen frame recording.
+    pub(super) fn offscreen_upload_target(&mut self) -> Option<vk::CommandBuffer> {
+        if self.offscreen && self.recording && self.frame_active {
+            Some(self.offscreen_transfer_buffer("texture upload"))
+        } else {
+            None
         }
     }
 
@@ -710,7 +748,12 @@ impl VulkanContext {
                 .end_command_buffer(command_buffer)
                 .expect("Failed to end the offscreen command buffer");
             let command_buffers = [command_buffer];
-            let submit = vk::SubmitInfo::builder().command_buffers(&command_buffers);
+            let signal = self.offscreen_copy_signal.take();
+            let signal_semaphores = [signal.unwrap_or(vk::Semaphore::null())];
+            let signal_count = usize::from(signal.is_some());
+            let submit = vk::SubmitInfo::builder()
+                .command_buffers(&command_buffers)
+                .signal_semaphores(&signal_semaphores[..signal_count]);
             self.device
                 .queue_submit(self.graphics_queue, &[submit.build()], self.in_flight[slot])
                 .expect("Failed to submit the offscreen frame");
@@ -1304,6 +1347,20 @@ impl VulkanContext {
             .unzip();
         let screen = self.cur_target.is_none();
         let height = self.viewport.extent.height as f32;
+        let mut scissor = self.scissor;
+        if screen {
+            // miniquad's scissor coordinates start at the bottom-left. The
+            // negative-height screen viewport uses Vulkan's top-left origin.
+            let screen_height = self.swapchain_extent.height as i32;
+            let bottom = scissor.offset.y.min(screen_height);
+            let top = scissor
+                .offset
+                .y
+                .saturating_add(scissor.extent.height as i32)
+                .min(screen_height);
+            scissor.offset.y = screen_height - top;
+            scissor.extent.height = (top - bottom) as u32;
+        }
         let draw = super::recording::RecordedDraw {
             pipeline: vk_pipeline,
             pipeline_layout: shader.pipeline_layout,
@@ -1327,7 +1384,7 @@ impl VulkanContext {
                 min_depth: 0.0,
                 max_depth: 1.0,
             },
-            scissor: self.scissor,
+            scissor,
             index_buffer: index.current_buffer,
             index_offset: index.current_offset,
             index_type: vk_index_type(index_type),

@@ -207,6 +207,10 @@ pub struct VulkanContext {
     /// is acquired.  Used by the video exporter so several frames can be
     /// recorded, submitted and copied back without a host stall per frame.
     pub offscreen: bool,
+    /// Semaphore signalled by the next `finish_offscreen_frame` submission.
+    /// The video encoder waits on it before reading an NV12 source image
+    /// written by this frame's transfer commands.
+    pub(crate) offscreen_copy_signal: Option<vk::Semaphore>,
     /// Samples per pixel of the open render target; decides which pipeline
     /// variant `draw` binds.
     pub cur_samples: u32,
@@ -561,6 +565,7 @@ impl VulkanContext {
                 cmd_dirty: false,
                 frame_submitted: false,
                 offscreen: false,
+                offscreen_copy_signal: None,
                 cur_samples: 1,
                 cur_color_format: vk::Format::UNDEFINED,
                 cur_depth_format: None,
@@ -600,7 +605,9 @@ impl VulkanContext {
         for _ in 0..MAX_FRAMES_IN_FLIGHT {
             let (buffer, memory, mapped) = self.create_mapped_buffer(
                 STREAM_ARENA_SIZE,
-                vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER,
+                vk::BufferUsageFlags::VERTEX_BUFFER
+                    | vk::BufferUsageFlags::INDEX_BUFFER
+                    | vk::BufferUsageFlags::TRANSFER_SRC,
             );
             self.stream_arenas.push(StreamArena {
                 buffer,

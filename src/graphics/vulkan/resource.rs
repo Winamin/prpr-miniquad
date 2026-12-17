@@ -1,4 +1,7 @@
-use std::ptr;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ptr,
+};
 
 use ash::{vk, Device};
 
@@ -19,6 +22,7 @@ pub struct ShaderModule {
     /// per uniform in `ShaderMeta` declaration order.
     pub uniform_offsets: Vec<(u32, u32, u32, u32, u32)>,
     pub images: Vec<String>,
+    pub float_vertex_locations: BTreeSet<u32>,
 }
 
 pub struct PipelineVariant {
@@ -219,6 +223,7 @@ impl VulkanContext {
 
         let (vertex, fragment) =
             super::shader::compile_glsl(vertex_source, fragment_source, &meta)?;
+        let float_vertex_locations = vertex_float_locations(&vertex);
 
         unsafe {
             let vertex = self
@@ -291,6 +296,7 @@ impl VulkanContext {
                 uniforms_size: uniforms_size as vk::DeviceSize,
                 uniform_offsets,
                 images: meta.images,
+                float_vertex_locations,
             });
         }
 
@@ -308,7 +314,11 @@ impl VulkanContext {
         shader: Shader,
         params: PipelineParams,
     ) -> Pipeline {
-        let inputs = vertex_inputs(buffer_layout, attributes);
+        let inputs = vertex_inputs(
+            buffer_layout,
+            attributes,
+            &self.shaders[shader.0].float_vertex_locations,
+        );
 
         self.pipelines.push(PipelineModule {
             variants: Vec::new(),
@@ -674,7 +684,9 @@ impl VulkanContext {
             let used = self.stream_arenas[slot].offset;
             let (buffer, memory, mapped) = self.create_mapped_buffer(
                 capacity,
-                vk::BufferUsageFlags::VERTEX_BUFFER | vk::BufferUsageFlags::INDEX_BUFFER,
+                vk::BufferUsageFlags::VERTEX_BUFFER
+                    | vk::BufferUsageFlags::INDEX_BUFFER
+                    | vk::BufferUsageFlags::TRANSFER_SRC,
             );
 
             let arena = &mut self.stream_arenas[slot];
@@ -1187,20 +1199,9 @@ impl VulkanContext {
                 .expect("Failed to wait for the readback fence");
             self.release_frame_resources();
 
-            // A render target stores OpenGL's row order, with the row at the top of
-            // clip space last, while a readback starts at that row.
-            if self.textures[index].access == TextureAccess::RenderTarget {
-                let row = pixel_len / height as usize;
-                for y in 0..height as usize {
-                    ptr::copy_nonoverlapping(
-                        self.readback_mapped.add((height as usize - 1 - y) * row),
-                        pixels.add(y * row),
-                        row,
-                    );
-                }
-            } else {
-                ptr::copy_nonoverlapping(self.readback_mapped, pixels, pixel_len);
-            }
+            // Texture targets use a positive-height viewport, so image row zero
+            // already matches OpenGL's bottom row and glReadPixels row order.
+            ptr::copy_nonoverlapping(self.readback_mapped, pixels, pixel_len);
             if packed {
                 let out = bytes.as_mut_ptr();
                 for i in 0..width as usize * height as usize {
@@ -1259,24 +1260,8 @@ impl VulkanContext {
                 vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL
             };
 
-            let (staging, staging_memory) = self.create_buffer(
-                bytes.len() as vk::DeviceSize,
-                vk::BufferUsageFlags::TRANSFER_SRC,
-                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-            );
-            let mapped = self
-                .device
-                .map_memory(
-                    staging_memory,
-                    0,
-                    bytes.len() as vk::DeviceSize,
-                    vk::MemoryMapFlags::empty(),
-                )
-                .expect("Failed to map the staging buffer");
-            ptr::copy_nonoverlapping(bytes.as_ptr(), mapped as *mut u8, bytes.len());
-            self.device.unmap_memory(staging_memory);
-
-            let region = vk::BufferImageCopy {
+            let region = |buffer_offset| vk::BufferImageCopy {
+                buffer_offset,
                 image_subresource: vk::ImageSubresourceLayers {
                     aspect_mask,
                     mip_level: 0,
@@ -1296,34 +1281,93 @@ impl VulkanContext {
                 ..Default::default()
             };
 
-            self.record_submit(|ctx, cmd| {
-                ctx.barrier(
+            // Inside an offscreen export frame the upload is recorded into
+            // that frame's command buffer and staged through its stream
+            // arena: a one-shot submit + queue_wait_idle per glyph update
+            // stalled the whole queue once per texture update.
+            if let Some(cmd) = self.offscreen_upload_target() {
+                let (buffer, offset) = self.append_stream(bytes.as_ptr(), bytes.len());
+                self.record_texture_upload(
                     cmd,
                     image,
                     aspect_mask,
                     from_layout,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                );
-                ctx.device.cmd_copy_buffer_to_image(
-                    cmd,
-                    staging,
-                    image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &[region],
-                );
-                ctx.barrier(
-                    cmd,
-                    image,
-                    aspect_mask,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     final_layout,
+                    buffer,
+                    &[region(offset)],
                 );
-            });
+            } else {
+                let (staging, staging_memory) = self.create_buffer(
+                    bytes.len() as vk::DeviceSize,
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
+                );
+                let mapped = self
+                    .device
+                    .map_memory(
+                        staging_memory,
+                        0,
+                        bytes.len() as vk::DeviceSize,
+                        vk::MemoryMapFlags::empty(),
+                    )
+                    .expect("Failed to map the staging buffer");
+                ptr::copy_nonoverlapping(bytes.as_ptr(), mapped as *mut u8, bytes.len());
+                self.device.unmap_memory(staging_memory);
 
-            self.device.destroy_buffer(staging, None);
-            self.device.free_memory(staging_memory, None);
+                self.record_submit(|ctx, cmd| {
+                    ctx.record_texture_upload(
+                        cmd,
+                        image,
+                        aspect_mask,
+                        from_layout,
+                        final_layout,
+                        staging,
+                        &[region(0)],
+                    );
+                });
+
+                self.device.destroy_buffer(staging, None);
+                self.device.free_memory(staging_memory, None);
+            }
             self.textures[index].layout = final_layout;
         }
+    }
+
+    /// Transition `image` to `TRANSFER_DST`, copy the staged regions into it
+    /// and move it to `final_layout`.
+    fn record_texture_upload(
+        &self,
+        cmd: vk::CommandBuffer,
+        image: vk::Image,
+        aspect_mask: vk::ImageAspectFlags,
+        from_layout: vk::ImageLayout,
+        final_layout: vk::ImageLayout,
+        staging: vk::Buffer,
+        regions: &[vk::BufferImageCopy],
+    ) {
+        self.barrier(
+            cmd,
+            image,
+            aspect_mask,
+            from_layout,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+        );
+        unsafe {
+            self.device.cmd_copy_buffer_to_image(
+                cmd,
+                staging,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                regions,
+            );
+        }
+        self.barrier(
+            cmd,
+            image,
+            aspect_mask,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            final_layout,
+        );
     }
 
     /// Record an image layout transition into `cmd`.
@@ -1934,6 +1978,96 @@ pub fn mip_level_count(width: u32, height: u32, mipmap_filter: MipmapFilter) -> 
 // Vertex input
 // ---------------------------------------------------------------------
 
+/// Reflect the float inputs from the compiled shader, including every matrix
+/// column. Legacy GLSL receives unnormalized integer vertex attributes as
+/// floats, while native Vulkan shaders can explicitly request integer inputs.
+fn vertex_float_locations(words: &[u32]) -> BTreeSet<u32> {
+    #[derive(Clone, Copy)]
+    enum InputType {
+        Float,
+        Vector(u32),
+        Matrix(u32, u32),
+        Pointer(u32),
+    }
+
+    fn float_width(id: u32, types: &BTreeMap<u32, InputType>) -> Option<u32> {
+        match types.get(&id)? {
+            InputType::Float => Some(1),
+            InputType::Vector(component) => float_width(*component, types),
+            InputType::Matrix(column, count) => {
+                float_width(*column, types).map(|width| width * count)
+            }
+            InputType::Pointer(target) => float_width(*target, types),
+        }
+    }
+
+    let mut types = BTreeMap::new();
+    let mut variables = BTreeMap::new();
+    let mut locations = BTreeMap::new();
+    let mut cursor = 5;
+    while let Some(&header) = words.get(cursor) {
+        let count = (header >> 16) as usize;
+        let Some(instruction) = words.get(cursor..cursor.saturating_add(count)) else {
+            break;
+        };
+        if count == 0 {
+            break;
+        }
+        match (header & 0xffff, instruction) {
+            (22, [_, id, _]) => {
+                types.insert(*id, InputType::Float);
+            }
+            (23, [_, id, component, _]) => {
+                types.insert(*id, InputType::Vector(*component));
+            }
+            (24, [_, id, column, count]) => {
+                types.insert(*id, InputType::Matrix(*column, *count));
+            }
+            (32, [_, id, _, target]) => {
+                types.insert(*id, InputType::Pointer(*target));
+            }
+            // OpVariable with Input storage class.
+            (59, [_, type_id, id, 1, ..]) => {
+                variables.insert(*id, *type_id);
+            }
+            // OpDecorate with Location decoration.
+            (71, [_, id, 30, location]) => {
+                locations.insert(*id, *location);
+            }
+            _ => {}
+        }
+        cursor += count;
+    }
+
+    let mut floats = BTreeSet::new();
+    for (id, type_id) in variables {
+        if let (Some(&location), Some(width)) = (locations.get(&id), float_width(type_id, &types)) {
+            floats.extend(location..location + width);
+        }
+    }
+    floats
+}
+
+fn vertex_format_for_input(format: VertexFormat, float_input: bool) -> vk::Format {
+    if float_input {
+        // USCALED preserves glVertexAttribPointer(..., GL_FALSE)'s 0..255 /
+        // 0..65535 conversion. UNORM would divide by the maximum a second time
+        // in shaders such as phira's color0 / 255.0.
+        match format {
+            VertexFormat::Byte1 => return vk::Format::R8_USCALED,
+            VertexFormat::Byte2 => return vk::Format::R8G8_USCALED,
+            VertexFormat::Byte3 => return vk::Format::R8G8B8_USCALED,
+            VertexFormat::Byte4 => return vk::Format::R8G8B8A8_USCALED,
+            VertexFormat::Short1 => return vk::Format::R16_USCALED,
+            VertexFormat::Short2 => return vk::Format::R16G16_USCALED,
+            VertexFormat::Short3 => return vk::Format::R16G16B16_USCALED,
+            VertexFormat::Short4 => return vk::Format::R16G16B16A16_USCALED,
+            _ => {}
+        }
+    }
+    vk_vertex_format(format)
+}
+
 /// One entry of the vertex input state derived from a `VertexAttribute`.
 #[derive(Clone, Copy)]
 pub struct VertexInput {
@@ -1948,6 +2082,7 @@ pub struct VertexInput {
 fn vertex_inputs(
     buffer_layout: &[BufferLayout],
     attributes: &[VertexAttribute],
+    float_locations: &BTreeSet<u32>,
 ) -> Vec<VertexInput> {
     #[derive(Clone, Copy, Default)]
     struct BufferCacheData {
@@ -2000,7 +2135,7 @@ fn vertex_inputs(
             inputs.push(VertexInput {
                 location,
                 binding: *buffer_index as u32,
-                format: vk_vertex_format(format),
+                format: vertex_format_for_input(format, float_locations.contains(&location)),
                 offset: entry.offset,
                 stride: entry.stride,
                 input_rate,
