@@ -357,7 +357,23 @@ impl VulkanContext {
                 .enumerate_physical_devices()
                 .expect("Failed to enumerate Vulkan physical devices");
 
-            let (physical_device, queue_family_index) = physical_devices
+            // Multi-GPU workers run one process per adapter: the parent passes
+            // the adapter's enumeration index so each child opens its own GPU
+            // even when two adapters share a vendor and driver.
+            let requested_device = std::env::var("MINIQUAD_VULKAN_DEVICE_INDEX")
+                .ok()
+                .and_then(|value| value.trim().parse::<usize>().ok());
+            let candidates: Vec<vk::PhysicalDevice> = match requested_device {
+                Some(index) => vec![*physical_devices.get(index).unwrap_or_else(|| {
+                    panic!(
+                        "MINIQUAD_VULKAN_DEVICE_INDEX {index} is out of range ({} adapters)",
+                        physical_devices.len()
+                    )
+                })],
+                None => physical_devices.clone(),
+            };
+
+            let (physical_device, queue_family_index) = candidates
                 .iter()
                 .find_map(|device| {
                     instance
