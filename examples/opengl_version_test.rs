@@ -1,3 +1,4 @@
+use miniquad::conf::{Conf, Platform};
 use miniquad::*;
 
 struct Stage {
@@ -8,7 +9,7 @@ struct Stage {
 impl Stage {
     fn new(ctx: &mut Context) -> Self {
         #[rustfmt::skip]
-        let vertices: [f32; 30] = [
+        let vertices: [f32; 18] = [
             // positions      // colors
             0.0,  0.5, 0.0,   1.0, 0.0, 0.0, // top
             -0.5, -0.5, 0.0,  0.0, 1.0, 0.0, // left
@@ -18,11 +19,20 @@ impl Stage {
         let vertex_buffer = Buffer::immutable(ctx, BufferType::VertexBuffer, &vertices);
         let bindings = Bindings {
             vertex_buffers: vec![vertex_buffer],
-            index_buffer: Buffer::immutable(ctx, BufferType::IndexBuffer, &[]),
+            index_buffer: Buffer::immutable(ctx, BufferType::IndexBuffer, &[0u16, 1, 2]),
             images: vec![],
         };
 
-        let shader = Shader::new(ctx, VERTEX_SHADER, FRAGMENT_SHADER, ShaderMeta { uniforms: vec![], images: vec![] }).unwrap();
+        let shader = Shader::new(
+            ctx,
+            VERTEX_SHADER,
+            FRAGMENT_SHADER,
+            ShaderMeta {
+                uniforms: UniformBlockLayout { uniforms: vec![] },
+                images: vec![],
+            },
+        )
+        .unwrap();
 
         let pipeline = Pipeline::new(
             ctx,
@@ -45,7 +55,7 @@ impl EventHandler for Stage {
         ctx.begin_default_pass(PassAction::clear_color(0.1, 0.1, 0.1, 1.0));
         ctx.apply_pipeline(&self.pipeline);
         ctx.apply_bindings(&self.bindings);
-        ctx.draw(0, 3);
+        ctx.draw(0, 3, 1);
         ctx.end_render_pass();
     }
 }
