@@ -1202,7 +1202,7 @@ impl VulkanContext {
 
     fn transition_pass_texture(&mut self, index: usize, to: vk::ImageLayout) {
         let module = &self.textures[index];
-        if module.layout == to {
+        if module.image == vk::Image::null() || module.layout == to {
             return;
         }
         let aspect = if module.format == DEPTH_FORMAT {

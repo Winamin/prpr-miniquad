@@ -967,6 +967,7 @@ impl VulkanContext {
         }
         self.synchronize_resources();
         self.destroy_texture(index);
+        self.pending.sampled.retain(|&sampled| sampled != index);
         self.textures[index] = empty_texture_module();
     }
 
